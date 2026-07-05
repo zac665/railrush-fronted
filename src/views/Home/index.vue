@@ -185,6 +185,7 @@ const useHistory = (item: { from: string; to: string; date: string }) => {
   letter-spacing: 2px;
 }
 
+
 .search-card {
   max-width: 860px;
   margin: 0 auto;
