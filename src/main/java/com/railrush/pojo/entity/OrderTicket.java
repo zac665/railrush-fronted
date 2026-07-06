@@ -1,0 +1,24 @@
+package com.railrush.pojo.entity;
+
+import lombok.AllArgsConstructor;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+import java.io.Serializable;
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+
+@Data
+@AllArgsConstructor
+@NoArgsConstructor
+public class OrderTicket implements Serializable {
+    private Long id;
+    private Long orderId;//订单ID
+    private Long passengerId;//乘车人ID
+    private String passengerName;//乘车人姓名
+    private String idCard;//身份证号
+    private String seatNo;//座位号
+    private String seatType;//座位类型
+    private BigDecimal ticketPrice;//票价
+    private LocalDateTime createdAt;//创建时间
+}
