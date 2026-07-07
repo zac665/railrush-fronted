@@ -2,13 +2,11 @@ package com.railrush.controller;
 
 import com.railrush.common.result.Result;
 import com.railrush.pojo.dto.AuthDTO;
-import com.railrush.service.impl.AuthServiceImpl;
+import com.railrush.pojo.dto.PasswordDTO;
+import com.railrush.service.AuthService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 
 @RestController
 @RequestMapping("/auth")
@@ -16,10 +14,30 @@ import org.springframework.web.bind.annotation.RestController;
 public class AuthController {
 
     @Autowired
-    private AuthServiceImpl authService;
+    private AuthService authService;
 
+    /**
+     * 登录
+     * @param authDTO
+     * @return
+     */
     @PostMapping("/login")
-    public Result login(@RequestParam AuthDTO authDTO){
-        return Result.ok();
+    public Result login(@RequestBody AuthDTO authDTO){
+        return authService.login(authDTO);
+    }
+
+    @GetMapping("/profile")
+    public Result getAuth(){
+        return authService.getAuth();
+    }
+
+    @PutMapping("/password")
+    public Result changePassword(@RequestBody PasswordDTO passwordDTO){
+        return authService.changePassword(passwordDTO);
+    }
+
+    @PutMapping("/profile")
+    public Result updateAuth(@RequestBody AuthDTO authDTO){
+        return authService.updateAuth(authDTO);
     }
 }

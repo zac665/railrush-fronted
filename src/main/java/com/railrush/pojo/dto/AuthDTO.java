@@ -12,4 +12,6 @@ import java.io.Serializable;
 public class AuthDTO implements Serializable {
     private String phone;
     private String code;
+    private String nickname;
+    private String email;
 }

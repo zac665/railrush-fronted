@@ -1,9 +1,148 @@
 package com.railrush.service.impl;
 
+import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.railrush.common.constant.OrderConstant;
+import com.railrush.common.result.Result;
+import com.railrush.common.util.JwtUtil;
+import com.railrush.common.util.RegexUtils;
+import com.railrush.common.util.UserContext;
+import com.railrush.mapper.AuthMapper;
+import com.railrush.pojo.dto.AuthDTO;
+import com.railrush.pojo.dto.PasswordDTO;
+import com.railrush.pojo.entity.Order;
+import com.railrush.pojo.entity.User;
+import com.railrush.pojo.vo.AuthProfileVO;
+import com.railrush.pojo.vo.AuthVO;
+import com.railrush.pojo.vo.Stats;
+import com.railrush.service.AuthService;
+import com.railrush.service.OrderService;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.BeanUtils;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+
+import java.math.BigDecimal;
+import java.util.List;
 
 @Slf4j
 @Service
-public class AuthServiceImpl {
+public class AuthServiceImpl extends ServiceImpl<AuthMapper, User> implements AuthService {
+
+    @Autowired
+    private OrderService orderService;
+
+    private JwtUtil jwtUtil;
+
+    public AuthServiceImpl(JwtUtil jwtUtil){
+        this.jwtUtil = jwtUtil;
+    }
+
+    @Override
+    public Result login(AuthDTO authDTO) {
+        String phone = authDTO.getPhone();
+        String code = authDTO.getCode();
+        //校验手机号
+        if(RegexUtils.isPhoneInvalid(phone)){
+            log.info("手机号格式无效");
+            return Result.fail("手机号格式无效");
+        }
+        User auth = query().eq("phone", phone).one();
+        if (auth == null) {
+            log.info("用户不存在");
+            return Result.fail("用户不存在");
+        }
+        String authCode=auth.getPassword();
+        String authPhone=auth.getPhone();
+        String authRole=auth.getRole();
+        if (!authCode.equals(code)) {
+            log.info("密码错误");
+            return Result.fail("密码错误");
+        }
+        AuthVO authVO = new AuthVO();
+        BeanUtils.copyProperties(auth, authVO);
+        //生成token
+        String token= jwtUtil.generateToken(auth.getId(), authPhone, authRole);
+        authVO.setToken(token);
+        return Result.ok(authVO);
+    }
+
+    @Override
+    public Result getAuth() {
+        Long authId= UserContext.getUserId();//获取当前用户id
+        if(authId == null){
+            return Result.fail("用户不存在");
+        }
+        User auth = query().eq("id", authId).one();
+        AuthProfileVO authProfileVO = new AuthProfileVO();
+        BeanUtils.copyProperties(auth, authProfileVO);
+        Stats stats = new Stats();
+        //获取总购票数和总消费金额以及出行次数
+        Integer traveled = orderService.query()
+                .eq("user_id", authId)
+                .eq("status", OrderConstant.ORDER_STATUS_SUCCESS)
+                .count().intValue();
+        List<Order> orders = orderService.query()
+                .eq("user_id", authId)
+                .eq("status", OrderConstant.ORDER_STATUS_SUCCESS)
+                .list();
+        BigDecimal totalSpent = orders.stream()
+                .map(Order::getTotalAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        Integer totalSeats=orders.stream()
+                .map(order -> order.getSeatCount())
+                .reduce(0,Integer::sum);
+        //设置总购票数和总消费金额以及出行次数
+        stats.setTotalSeats(totalSeats);
+        stats.setTotalSpent(totalSpent);
+        stats.setTraveled(traveled);
+        authProfileVO.setStats(stats);
+        return Result.ok(authProfileVO);
+    }
+
+    @Override
+    public Result updateAuth(AuthDTO authDTO) {
+        if(authDTO == null){
+            return Result.fail("参数不能为空");
+        }
+        Long userId=UserContext.getUserId();
+        User user = query().eq("id", userId).one();
+        if (user == null) {
+            return Result.fail("用户不存在");
+        }
+        String nickname = authDTO.getNickname();
+        if(nickname==null || nickname.isEmpty()) return Result.fail("昵称不能为空");
+        String phone = authDTO.getPhone();
+        if(phone==null || phone.isEmpty()) return Result.fail("手机号不能为空");
+        if(RegexUtils.isPhoneInvalid(phone)){
+            return Result.fail("手机号格式无效");
+        }
+        String email = authDTO.getEmail();
+        if(RegexUtils.isEmailInvalid(email) && email != null && !email.isEmpty()){
+            return Result.fail("邮箱格式无效");
+        }
+        BeanUtils.copyProperties(authDTO, user);
+        updateById(user);
+        return Result.ok("更新成功");
+    }
+
+    @Override
+    public Result changePassword(PasswordDTO passwordDTO) {
+        if (passwordDTO == null || passwordDTO.getOldPwd() == null || passwordDTO.getNewPwd() == null) {
+            return Result.fail("参数不能为空");
+        }
+        if (passwordDTO.getNewPwd().length() < 6) {
+            return Result.fail("新密码长度不能少于6位");
+        }
+        Long userId = UserContext.getUserId();
+        User user = query().eq("id", userId).one();
+        if (user == null) {
+            return Result.fail("用户不存在");
+        }
+        if (!user.getPassword().equals(passwordDTO.getOldPwd())) {
+            return Result.fail("当前密码错误");
+        }
+        user.setPassword(passwordDTO.getNewPwd());
+        updateById(user);
+        return Result.ok("密码修改成功");
+    }
 }

@@ -1,5 +1,6 @@
 package com.railrush.pojo.entity;
 
+import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
@@ -13,8 +14,8 @@ import java.time.LocalDateTime;
 @Data
 @AllArgsConstructor
 @NoArgsConstructor
+@TableName("`order`")
 public class Order implements Serializable {
-    private static final long serialVersionUID = 1L;
     private Long id;
     private String orderNo;//订单号
     private Long userId;//用户id

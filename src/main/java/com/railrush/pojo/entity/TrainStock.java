@@ -1,5 +1,6 @@
 package com.railrush.pojo.entity;
 
+import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
@@ -12,6 +13,7 @@ import java.time.LocalDateTime;
 @Data
 @AllArgsConstructor
 @NoArgsConstructor
+@TableName("train_stock")
 public class TrainStock implements Serializable {
     private Long id;
     private Long trainId;//车次ID
