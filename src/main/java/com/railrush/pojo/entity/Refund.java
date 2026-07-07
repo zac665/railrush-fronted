@@ -14,7 +14,6 @@ import java.time.LocalDateTime;
 @NoArgsConstructor
 @TableName("refund")
 public class Refund implements Serializable {
-    private static final long serialVersionUID = 1L;
     private Long id;
     private Long orderId;//订单ID
     private String orderNo;//订单号

@@ -79,11 +79,11 @@ public class AuthServiceImpl extends ServiceImpl<AuthMapper, User> implements Au
         //获取总购票数和总消费金额以及出行次数
         Integer traveled = orderService.query()
                 .eq("user_id", authId)
-                .eq("status", OrderConstant.ORDER_STATUS_SUCCESS)
+                .eq("status", OrderConstant.ORDER_STATUS_PAID)
                 .count().intValue();
         List<Order> orders = orderService.query()
                 .eq("user_id", authId)
-                .eq("status", OrderConstant.ORDER_STATUS_SUCCESS)
+                .eq("status", OrderConstant.ORDER_STATUS_PAID)
                 .list();
         BigDecimal totalSpent = orders.stream()
                 .map(Order::getTotalAmount)
