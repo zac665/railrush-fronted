@@ -18,4 +18,5 @@ public class OrderSubmitDTO implements Serializable {
     private LocalDate trainDate;
     private String seatType;
     private List<Long> passengerIds;
+    private List<String> selectedSeats;
 }

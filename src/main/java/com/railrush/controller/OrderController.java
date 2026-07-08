@@ -17,14 +17,28 @@ public class OrderController {
     @Autowired
     private OrderService orderService;
 
+    /**
+     * 订单确认
+     */
     @GetMapping("/confirm")
     public Result confirm(OrderConfirmDTO orderConfirmDTO) {
         return orderService.confirm(orderConfirmDTO);
     }
 
+    /**
+     * 订单提交
+     */
     @PostMapping("/submit")
     public Result submit(HttpServletRequest request,
                          @RequestBody OrderSubmitDTO orderSubmitDTO) {
         return orderService.submit(request, orderSubmitDTO);
+    }
+
+    /**
+     * 订单状态
+     */
+    @GetMapping("/{orderId}/status")
+    public Result status(@PathVariable String orderId) {
+        return orderService.status(orderId);
     }
 }
