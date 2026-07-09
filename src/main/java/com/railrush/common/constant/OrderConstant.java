@@ -25,6 +25,12 @@ public class OrderConstant {
     public static final String ORDER_STATUS_SUCCESS_DESC = "抢票成功";
     //失败
     public static final String ORDER_STATUS_FAILURE_DESC = "抢票失败";
+    //已支付
+    public static final String ORDER_STATUS_PAID_DESC = "已支付";
+    //已退票
+    public static final String ORDER_STATUS_REFUND_DESC = "已退票";
+    //已取消
+    public static final String ORDER_STATUS_CANCEL_DESC = "已取消";
     // RabbitMQ 队列名
     public static final String ORDER_QUEUE = "railrush.order.queue";
     // RabbitMQ 交换机名

@@ -41,4 +41,19 @@ public class OrderController {
     public Result status(@PathVariable String orderId) {
         return orderService.status(orderId);
     }
+
+    @GetMapping
+    public Result getOrders() {
+        return orderService.getOrders();
+    }
+
+    @GetMapping("/{orderId}")
+    public Result getOrderDetails(@PathVariable Long orderId) {
+        return orderService.getOrderDetails(orderId);
+    }
+
+    @PostMapping("/{orderId}/cancel")
+    public Result cancelOrder(@PathVariable Long orderId) {
+        return orderService.cancelOrder(orderId);
+    }
 }

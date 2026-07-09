@@ -18,4 +18,5 @@ public class ConfirmOrderVO implements Serializable {
     private List<String> soldSeats;// 已选中座位
     private List<PassengerVO> passengers;// 乘客信息
     private String submitToken;// 提交订单令牌
+    private Integer totalSeats;// 总座位数
 }

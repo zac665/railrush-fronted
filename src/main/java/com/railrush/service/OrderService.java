@@ -13,4 +13,10 @@ public interface OrderService extends IService<Order> {
     Result submit(HttpServletRequest request, OrderSubmitDTO orderSubmitDTO);
 
     Result status(String orderId);
+
+    Result getOrders();
+
+    Result getOrderDetails(Long orderId);
+
+    Result cancelOrder(Long orderId);
 }

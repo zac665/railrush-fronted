@@ -35,4 +35,13 @@ public class RegexUtils {
         }
         return !str.matches(regex);
     }
+
+    /**
+     * 是否是无效身份证格式
+     * @param idCard 要校验的身份证
+     * @return true:符合，false：不符合
+     */
+    public static boolean isIdCard(String idCard) {
+        return mismatch(idCard, RegexPatterns.ID_CARD_REGEX);
+    }
 }

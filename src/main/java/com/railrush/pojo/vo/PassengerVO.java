@@ -5,6 +5,7 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.io.Serializable;
+import java.math.BigDecimal;
 
 @Data
 @AllArgsConstructor
@@ -14,4 +15,6 @@ public class PassengerVO implements Serializable {
     private String name;
     private String idCard;
     private String phone;
+    private String seatNo;
+    private BigDecimal ticketPrice;
 }

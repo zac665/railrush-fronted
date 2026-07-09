@@ -14,4 +14,5 @@ public class OrderStatusVO implements Serializable {
     private String status;
     private BigDecimal amount;
     private Integer waitCount;
+    private String createTime;
 }
