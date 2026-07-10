@@ -17,17 +17,22 @@ import org.springframework.format.annotation.DateTimeFormat;
 import java.time.LocalDate;
 
 @RestController
-@RequestMapping("/tickets")
+@RequestMapping("/train")
 @Slf4j
 public class TrainController {
 
     @Autowired
     private TrainService trainService;
 
-    @GetMapping("/search")
-    public Result getTikcets(@RequestParam(value="fromStation") String fromStation,
+    @GetMapping
+    public Result getTrains(@RequestParam(value="fromStation") String fromStation,
                              @RequestParam(value ="toStation") String toStation,
                              @RequestParam(value ="trainDate") @DateTimeFormat(pattern = "yyyy-MM-dd") LocalDate date){
-        return trainService.getTikcets(fromStation, toStation, date);
+        return trainService.getTrains(fromStation, toStation, date);
+    }
+
+    @GetMapping("/trainNos")
+    public Result getTrainNos() {
+        return trainService.getTrainNos();
     }
 }

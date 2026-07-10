@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 @Service
 public class TrainServiceImpl extends ServiceImpl<TrainMapper, Train> implements TrainService {
@@ -30,7 +31,7 @@ public class TrainServiceImpl extends ServiceImpl<TrainMapper, Train> implements
     private TrainStockService trainStockService;
 
     @Override
-    public Result getTikcets(String fromStation, String toStation, LocalDate date) {
+    public Result getTrains(String fromStation, String toStation, LocalDate date) {
         Station from = stationService.query().eq("name", fromStation).one();
         Station to = stationService.query().eq("name", toStation).one();
         if (from == null || to == null) {
@@ -63,7 +64,13 @@ public class TrainServiceImpl extends ServiceImpl<TrainMapper, Train> implements
             }
             trainSearchVOList.add(trainSearchVO);
         }
-
         return Result.ok(trainSearchVOList);
+    }
+
+    @Override
+    public Result getTrainNos() {
+        List<Train> trainList = query().list();
+        List<String> trainNos = trainList.stream().map(Train::getTrainNo).collect(Collectors.toList());
+        return Result.ok(trainNos);
     }
 }

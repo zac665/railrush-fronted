@@ -16,7 +16,9 @@ public class MybatisPlusConfig {
         log.info("Mybatis-Plus 配置成功");
         MybatisPlusInterceptor interceptor = new MybatisPlusInterceptor();
         //自动将分页参数转换为对应数据库的分页 SQL（如 LIMIT）
-        interceptor.addInnerInterceptor(new PaginationInnerInterceptor(DbType.MYSQL));
+        PaginationInnerInterceptor paginationInnerInterceptor = new PaginationInnerInterceptor(DbType.MYSQL);
+        paginationInnerInterceptor.setMaxLimit(1000L);//设置分页最大限制
+        interceptor.addInnerInterceptor(paginationInnerInterceptor);
         return interceptor;
     }
 }

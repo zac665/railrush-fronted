@@ -7,5 +7,7 @@ import com.railrush.pojo.entity.Train;
 import java.time.LocalDate;
 
 public interface TrainService extends IService<Train> {
-    Result getTikcets(String fromStation, String toStation, LocalDate date);
+    Result getTrains(String fromStation, String toStation, LocalDate date);
+
+    Result getTrainNos();
 }

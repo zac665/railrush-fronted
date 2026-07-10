@@ -1,5 +1,6 @@
 package com.railrush.pojo.entity;
 
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.AllArgsConstructor;
 import lombok.Data;
@@ -22,6 +23,7 @@ public class TrainStock implements Serializable {
     private BigDecimal price;//票价
     private Integer total;//总票数
     private Integer sold;//已售数量
+    @TableField(exist = false)
     private Integer stock;//剩余库存（计算列）
     private LocalDateTime createdAt;//创建时间
 }

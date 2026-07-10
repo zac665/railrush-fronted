@@ -370,6 +370,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         orderDetail.setSeatType(order.getSeatType());
         OrderTicket firstTicket = orderTicketService.query()
                 .eq("order_id", orderId)
+                .last("limit 1")
                 .one();
         orderDetail.setSeatNo(firstTicket != null ? firstTicket.getSeatNo() : null);
         orderDetail.setPayTime(order.getPayTime() != null ? order.getPayTime().toString() : null);
@@ -394,6 +395,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                 .collect(Collectors.toList()));
         Refund refund = refundService.query()
                 .eq("order_id", orderId)
+                .last("limit 1")
                 .one();
         if (refund != null) {
             orderDetail.setRefundFee(refund.getRefundFee());

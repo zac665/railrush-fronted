@@ -133,6 +133,30 @@ CREATE TABLE refund (
                         INDEX idx_order (order_id)
 ) COMMENT '退票记录表';
 
+-- 10. 钱包表
+CREATE TABLE wallet (
+                        id          BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '主键ID',
+                        user_id     BIGINT NOT NULL UNIQUE COMMENT '用户ID（一人一钱包）',
+                        balance     DECIMAL(10,2) NOT NULL DEFAULT 0.00 COMMENT '余额',
+                        created_at  DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+                        updated_at  DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+                        INDEX idx_user (user_id)
+) COMMENT '钱包表';
+
+-- 11. 钱包流水表
+CREATE TABLE wallet_record (
+                        id          BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '主键ID',
+                        wallet_id   BIGINT NOT NULL COMMENT '钱包ID',
+                        user_id     BIGINT NOT NULL COMMENT '用户ID',
+                        amount      DECIMAL(10,2) NOT NULL COMMENT '变动金额（正数充值/退款，负数消费）',
+                        type        TINYINT NOT NULL COMMENT '类型:1充值 2消费 3退款',
+                        order_id    BIGINT DEFAULT NULL COMMENT '关联订单ID（消费/退款时）',
+                        remark      VARCHAR(200) DEFAULT '' COMMENT '备注',
+                        created_at  DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+                        INDEX idx_wallet (wallet_id),
+                        INDEX idx_user (user_id)
+) COMMENT '钱包流水表';
+
 
 -- ============================================
 -- 初始数据
