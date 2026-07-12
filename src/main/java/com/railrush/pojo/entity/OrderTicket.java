@@ -15,7 +15,7 @@ import java.time.LocalDateTime;
 @TableName("order_ticket")
 public class OrderTicket implements Serializable {
     private Long id;
-    private Long orderId;//订单ID
+    private String orderNo;//订单号
     private Long passengerId;//乘车人ID
     private String passengerName;//乘车人姓名
     private String idCard;//身份证号

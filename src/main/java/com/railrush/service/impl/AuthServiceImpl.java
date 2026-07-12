@@ -19,6 +19,7 @@ import com.railrush.service.OrderService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -30,6 +31,9 @@ public class AuthServiceImpl extends ServiceImpl<AuthMapper, User> implements Au
 
     @Autowired
     private OrderService orderService;
+
+    @Autowired
+    private StringRedisTemplate stringRedisTemplate;
 
     private JwtUtil jwtUtil;
 
@@ -71,6 +75,9 @@ public class AuthServiceImpl extends ServiceImpl<AuthMapper, User> implements Au
         Long authId= UserContext.getUserId();//获取当前用户id
         if(authId == null){
             return Result.fail("用户不存在");
+        }
+        if(stringRedisTemplate.opsForValue().get("auth:" + authId) == null){
+
         }
         User auth = query().eq("id", authId).one();
         AuthProfileVO authProfileVO = new AuthProfileVO();

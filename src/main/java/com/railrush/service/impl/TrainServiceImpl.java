@@ -6,8 +6,8 @@ import com.railrush.mapper.TrainMapper;
 import com.railrush.pojo.entity.Train;
 import com.railrush.pojo.entity.Station;
 import com.railrush.pojo.entity.TrainStock;
-import com.railrush.pojo.vo.TrainSearchVO;
 import com.railrush.pojo.vo.TrainStockVO;
+import com.railrush.pojo.vo.TrainVO;
 import com.railrush.service.StationService;
 import com.railrush.service.TrainService;
 import com.railrush.service.TrainStockService;
@@ -43,12 +43,14 @@ public class TrainServiceImpl extends ServiceImpl<TrainMapper, Train> implements
         List<Train> trainList = query().eq("from_station_id",
                 fromStationId).eq("to_station_id",
                 toStationId).list();
-        List<TrainSearchVO> trainSearchVOList = new ArrayList<>();
+        List<TrainVO> trainSearchVOList = new ArrayList<>();
         for(Train train : trainList){
-            TrainSearchVO trainSearchVO = new TrainSearchVO();
-            BeanUtils.copyProperties(train, trainSearchVO);
-            trainSearchVO.setFromStationName(fromStation);
-            trainSearchVO.setToStationName(toStation);
+            TrainVO trainVO = new TrainVO();
+            BeanUtils.copyProperties(train, trainVO);
+            trainVO.setFromStationName(fromStation);
+            trainVO.setToStationName(toStation);
+            trainVO.setStartTime(train.getStartTime());
+            trainVO.setArriveTime(train.getArriveTime());
             Long trainId = train.getId();// 车次ID,用于后续查询车次详情
             // 车次座位信息map
             Map<String, TrainStockVO> trainStockMap = new HashMap<>();
@@ -60,9 +62,9 @@ public class TrainServiceImpl extends ServiceImpl<TrainMapper, Train> implements
                 BeanUtils.copyProperties(trainStock, trainStockVO);
                 String seatType = trainStock.getSeatType();
                 trainStockMap.put(seatType, trainStockVO);
-                trainSearchVO.setSeats(trainStockMap);// 设置车次的座位信息
+                trainVO.setSeats(trainStockMap);// 设置车次的座位信息
             }
-            trainSearchVOList.add(trainSearchVO);
+            trainSearchVOList.add(trainVO);
         }
         return Result.ok(trainSearchVOList);
     }

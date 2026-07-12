@@ -11,7 +11,7 @@ import java.math.BigDecimal;
 @AllArgsConstructor
 @NoArgsConstructor
 public class PassengerVO implements Serializable {
-    private Long Id;
+    private Long id;
     private String name;
     private String idCard;
     private String phone;

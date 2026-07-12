@@ -93,7 +93,7 @@ CREATE TABLE `order` (
 -- 7. 订单乘车人表
 CREATE TABLE order_ticket (
                               id              BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '主键ID',
-                              order_id        BIGINT NOT NULL COMMENT '订单ID',
+                              order_no        VARCHAR(32) NOT NULL COMMENT '订单号',
                               passenger_id    BIGINT NOT NULL COMMENT '乘车人ID',
                               passenger_name  VARCHAR(50) NOT NULL COMMENT '乘车人姓名',
                               id_card         VARCHAR(18) NOT NULL COMMENT '身份证号',
@@ -101,7 +101,7 @@ CREATE TABLE order_ticket (
                               seat_type       VARCHAR(20) NOT NULL COMMENT '座位类型',
                               ticket_price    DECIMAL(10,2) NOT NULL COMMENT '票价',
                               created_at      DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-                              INDEX idx_order (order_id)
+                              INDEX idx_order (order_no)
 ) COMMENT '订单乘车人表';
 
 -- 8. 支付记录表
@@ -347,20 +347,20 @@ INSERT INTO `order` (order_no, user_id, train_id, train_no, from_station_id, to_
 ('RR20260706000005', 1, 25, 'G7541', 2, 12, '上海', '杭州', '2026-07-06', '06:25', '07:11', 'SECOND_CLASS', 1, 75.00, 3, '2026-07-05 16:45:00');
 
 -- 订单票数据
-INSERT INTO order_ticket (order_id, passenger_id, passenger_name, id_card, seat_no, seat_type, ticket_price) VALUES
+INSERT INTO order_ticket (order_no, passenger_id, passenger_name, id_card, seat_no, seat_type, ticket_price) VALUES
 -- 订单1的2张票
-(1, 1, '张三', '110101199001011234', '05A', 'SECOND_CLASS', 440.00),
-(1, 2, '李四', '310101198805052345', '05B', 'SECOND_CLASS', 440.00),
+('RR20260706000001', 1, '张三', '110101199001011234', '05A', 'SECOND_CLASS', 440.00),
+('RR20260706000001', 2, '李四', '310101198805052345', '05B', 'SECOND_CLASS', 440.00),
 -- 订单2的1张票
-(2, 3, '王五', '440301199203033456', '02A', 'FIRST_CLASS', 120.00),
+('RR20260706000002', 3, '王五', '440301199203033456', '02A', 'FIRST_CLASS', 120.00),
 -- 订单3的1张票（已退）
-(3, 1, '张三', '110101199001011234', '01F', 'BUSINESS_CLASS', 280.00),
+('RR20260706000003', 1, '张三', '110101199001011234', '01F', 'BUSINESS_CLASS', 280.00),
 -- 订单4的3张票（排队中）
-(4, 1, '张三', '110101199001011234', '01A', 'SECOND_CLASS', 150.00),
-(4, 2, '李四', '310101198805052345', '01B', 'SECOND_CLASS', 150.00),
-(4, 3, '王五', '440301199203033456', '01C', 'SECOND_CLASS', 150.00),
+('RR20260706000004', 1, '张三', '110101199001011234', '01A', 'SECOND_CLASS', 150.00),
+('RR20260706000004', 2, '李四', '310101198805052345', '01B', 'SECOND_CLASS', 150.00),
+('RR20260706000004', 3, '王五', '440301199203033456', '01C', 'SECOND_CLASS', 150.00),
 -- 订单5的1张票
-(5, 1, '张三', '110101199001011234', '08C', 'SECOND_CLASS', 75.00);
+('RR20260706000005', 1, '张三', '110101199001011234', '08C', 'SECOND_CLASS', 75.00);
 
 -- 支付记录数据
 INSERT INTO payment (order_id, order_no, amount, pay_type, status, pay_time) VALUES

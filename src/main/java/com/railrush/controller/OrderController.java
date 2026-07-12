@@ -1,8 +1,7 @@
 package com.railrush.controller;
 
 import com.railrush.common.result.Result;
-import com.railrush.pojo.dto.OrderConfirmDTO;
-import com.railrush.pojo.dto.OrderSubmitDTO;
+import com.railrush.pojo.dto.*;
 import com.railrush.service.OrderService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
@@ -11,7 +10,7 @@ import org.springframework.web.bind.annotation.*;
 
 @RestController
 @Slf4j
-@RequestMapping("/orders")
+@RequestMapping("/order")
 public class OrderController {
 
     @Autowired
@@ -37,23 +36,28 @@ public class OrderController {
     /**
      * 订单状态
      */
-    @GetMapping("/{orderId}/status")
-    public Result status(@PathVariable String orderId) {
-        return orderService.status(orderId);
+    @GetMapping("/{orderNo}/status")
+    public Result status(@PathVariable String orderNo) {
+        return orderService.status(orderNo);
     }
 
     @GetMapping
-    public Result getOrders() {
-        return orderService.getOrders();
+    public Result getOrders(OrderDTO orderDTO) {
+        return orderService.getOrders(orderDTO);
     }
 
-    @GetMapping("/{orderId}")
-    public Result getOrderDetails(@PathVariable Long orderId) {
-        return orderService.getOrderDetails(orderId);
+    @GetMapping("/{orderNo}")
+    public Result getOrderDetails(@PathVariable String orderNo) {
+        return orderService.getOrderDetails(orderNo);
     }
 
-    @PostMapping("/{orderId}/cancel")
-    public Result cancelOrder(@PathVariable Long orderId) {
-        return orderService.cancelOrder(orderId);
+    @PostMapping("/{orderNo}/cancel")
+    public Result cancelOrder(@PathVariable String orderNo) {
+        return orderService.cancelOrder(orderNo);
+    }
+
+    @PostMapping("/pay/{orderNo}")
+    public Result payOrder(@PathVariable String orderNo, @RequestBody PayOrderDTO payOrderDTO) {
+        return orderService.payOrder(orderNo, payOrderDTO);
     }
 }

@@ -1,6 +1,5 @@
 package com.railrush.pojo.vo;
 
-import com.railrush.pojo.entity.Passenger;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
@@ -31,4 +30,5 @@ public class OrderDetail implements Serializable {
     private List<PassengerVO> passengerVOSs;
     private BigDecimal refundFee;
     private BigDecimal refundAmount;
+    private String successTime;
 }

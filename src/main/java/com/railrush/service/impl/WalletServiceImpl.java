@@ -3,6 +3,7 @@ package com.railrush.service.impl;
 import com.baomidou.mybatisplus.core.metadata.OrderItem;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.railrush.common.constant.WalletConstant;
 import com.railrush.common.result.Result;
 import com.railrush.common.util.UserContext;
 import com.railrush.mapper.WalletMapper;
@@ -62,6 +63,15 @@ public class WalletServiceImpl extends ServiceImpl<WalletMapper, Wallet> impleme
         wallet.setBalance(wallet.getBalance().add(amount));
         wallet.setUpdatedAt(LocalDateTime.now());
         updateById(wallet);
+
+        // 添加钱包记录
+        WalletRecord walletRecord = new WalletRecord();
+        walletRecord.setUserId(userId);
+        walletRecord.setWalletId(wallet.getId());
+        walletRecord.setAmount(amount);
+        walletRecord.setType(WalletConstant.WALLET_RECORD_RECHARGE);
+        walletRecord.setCreatedAt(LocalDateTime.now());
+        walletRecordService.save(walletRecord);
         return Result.ok("充值成功,金额:"+amount+"元");
     }
 

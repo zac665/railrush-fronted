@@ -20,8 +20,8 @@ public class PassengerController {
      * @return
      */
     @GetMapping
-    public Result getPassengers() {
-        return passengerService.getPassengers();
+    public Result getPassengers(PassengerDTO passengerDTO) {
+        return passengerService.getPassengers(passengerDTO);
     }
 
     /**

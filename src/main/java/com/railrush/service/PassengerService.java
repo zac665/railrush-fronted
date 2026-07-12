@@ -6,7 +6,7 @@ import com.railrush.pojo.dto.PassengerDTO;
 import com.railrush.pojo.entity.Passenger;
 
 public interface PassengerService extends IService<Passenger> {
-    Result getPassengers();
+    Result getPassengers(PassengerDTO passengerDTO);
 
     Result save(PassengerDTO passengerDTO);
 

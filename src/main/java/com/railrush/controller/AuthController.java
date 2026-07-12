@@ -26,15 +26,25 @@ public class AuthController {
         return authService.login(authDTO);
     }
 
+    /**
+     * 获取用户信息
+     * @return
+     */
     @GetMapping("/profile")
     public Result getAuth(){
         return authService.getAuth();
     }
 
+    /**
+     * 修改密码
+     * @param passwordDTO
+     * @return
+     */
     @PutMapping("/password")
     public Result changePassword(@RequestBody PasswordDTO passwordDTO){
         return authService.changePassword(passwordDTO);
     }
+
 
     @PutMapping("/profile")
     public Result updateAuth(@RequestBody AuthDTO authDTO){

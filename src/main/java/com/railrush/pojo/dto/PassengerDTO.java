@@ -9,7 +9,7 @@ import java.io.Serializable;
 @Data
 @AllArgsConstructor
 @NoArgsConstructor
-public class PassengerDTO implements Serializable {
+public class PassengerDTO extends PageQuery implements Serializable {
     private String name;
     private String idCard;
     private String phone;

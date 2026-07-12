@@ -1,10 +1,12 @@
 package com.railrush.service.impl;
 
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.railrush.common.result.Result;
 import com.railrush.common.util.RegexUtils;
 import com.railrush.common.util.UserContext;
 import com.railrush.mapper.PassengerMapper;
+import com.railrush.pojo.dto.PageDTO;
 import com.railrush.pojo.dto.PassengerDTO;
 import com.railrush.pojo.entity.Passenger;
 import com.railrush.pojo.vo.PassengerVO;
@@ -20,18 +22,17 @@ import java.util.stream.Collectors;
 @Slf4j
 public class PassengerServiceImpl extends ServiceImpl<PassengerMapper, Passenger> implements PassengerService {
     @Override
-    public Result getPassengers() {
+    public Result getPassengers(PassengerDTO passengerDTO) {
         Long userId= UserContext.getUserId();
         if(userId == null){
             return Result.fail("用户未登录");
         }
-        List<Passenger> passengers = query().eq("user_id", userId).list();
-        List<PassengerVO> passengerVOs = passengers.stream().map(passenger -> {
-            PassengerVO passengerVO = new PassengerVO();
-            BeanUtils.copyProperties(passenger, passengerVO);
-            return passengerVO;
-        }).collect(Collectors.toList());
-        return Result.ok(passengerVOs);
+        Page<Passenger> page=passengerDTO.toMPPage();
+        Page<Passenger> passengerPage = query().eq("user_id", userId).page(page);
+        if(passengerPage.getTotal() == 0){
+            return Result.fail("没有乘客信息");
+        }
+        return Result.ok(PageDTO.of(passengerPage, PassengerVO.class));
     }
 
     /**
@@ -48,7 +49,7 @@ public class PassengerServiceImpl extends ServiceImpl<PassengerMapper, Passenger
             return Result.fail(isPassengerInfoValid(name,idCard,phone));
         }
         if(query().eq("id_card", idCard).one()!= null){
-            return Result.fail("乘客已存在");
+            return Result.fail("身份证号不能重复");
         }
         Passenger passenger = new Passenger();
         passenger.setName(name);

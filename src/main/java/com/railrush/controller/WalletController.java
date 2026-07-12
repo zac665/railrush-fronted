@@ -18,16 +18,30 @@ public class WalletController {
     @Autowired
     private WalletService walletService;
 
+    /**
+     * 获取钱包信息
+     * @return
+     */
     @GetMapping
     public Result getWallet(){
         return walletService.getWallet();
     }
 
+    /**
+     * 充值
+     * @param amount
+     * @return
+     */
     @PostMapping("/recharge")
     public Result recharge(@RequestBody Map<String, BigDecimal> amount){
         return walletService.recharge(amount.get("amount"));
     }
 
+    /**
+     * 获取钱包记录
+     * @param walletRecordDTO
+     * @return
+     */
     @GetMapping("/records")
     public Result getWalletRecords(WalletRecordDTO walletRecordDTO){
         return walletService.getWalletRecords(walletRecordDTO);

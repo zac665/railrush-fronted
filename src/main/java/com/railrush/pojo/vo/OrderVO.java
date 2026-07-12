@@ -20,4 +20,5 @@ public class OrderVO implements Serializable {
     private Integer status;
     private String statusText;
     private String createTime;
+    private String successTime;
 }
