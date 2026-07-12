@@ -1,6 +1,8 @@
 package com.railrush.common.constant;
 
 public class RedisKeyConstant {
+    //用户前缀
+    public static final String AUTH_PREFIX = "railrush:user:";
     //订单号序列Redis key前缀
     public static final String ORDER_SEQ_PREFIX = "railrush:order:seq:";
     //submitToken在Redis key前缀
@@ -11,4 +13,8 @@ public class RedisKeyConstant {
     public static final String QUEUE_KEY_PREFIX = "railrush:queue:";
     // Redis抢票成功时间key前缀 (暂存，用于倒计时统一计算)
     public static final String SUCCESS_TIME_PREFIX = "railrush:order:success_time:";
+    // 订单列表缓存key前缀: railrush:order:list:cache:{userId}:{page}:{size}
+    public static final String ORDER_LIST_CACHE_PREFIX = "railrush:order:list:cache:";
+    //缓存过期时间
+    public static final int LIST_CACHE_EXPIRE_TIME = 60 * 10; // 10 minutes
 }

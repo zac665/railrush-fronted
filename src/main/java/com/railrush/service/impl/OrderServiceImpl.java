@@ -28,11 +28,15 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
@@ -62,6 +66,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     private DefaultRedisScript<Long> getQueuePositionScript;// 获取队列位置脚本
     private DefaultRedisScript<Long> dequeueOrderScript;// 出队脚本
     private DefaultRedisScript<Long> validateDeleteTokenScript;// 原子校验并删除提交令牌脚本
+    private final ObjectMapper objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());// JSON工具
 
     @PostConstruct
     public void init(){
@@ -235,6 +240,8 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             );
             order.setWaitCount(waitCount != null ? waitCount.intValue() : 0);
             updateById(order);
+            // 新订单，清除列表缓存
+            evictOrderListCache(userId);
 
             //发送MQ消息
             Map<String, Object> msg = new HashMap<>();
@@ -311,20 +318,55 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
      */
     @Override
     public Result getOrders(OrderDTO orderDTO) {
+        Long userId = UserContext.getUserId();
+        int pageNum = orderDTO.getPage();
+        int pageSize = orderDTO.getPageSize();
+
+        // 尝试从缓存获取
+        String listCacheKey = RedisKeyConstant.ORDER_LIST_CACHE_PREFIX + userId + ":" + pageNum + ":" + pageSize;
+        String cachedJson = stringRedisTemplate.opsForValue().get(listCacheKey);
+        if (cachedJson != null) {
+            if (cachedJson.isEmpty()) {
+                return Result.fail("没有订单");
+            }
+            try {
+                PageResult<?> pageResult = objectMapper.readValue(cachedJson, PageResult.class);
+                return Result.ok(pageResult);
+            } catch (Exception e) {
+                log.warn("订单列表缓存反序列化失败, key={}", listCacheKey, e);
+            }
+        }
+
+        // 缓存未命中，查 DB
         Page<Order> page = orderDTO.toMPPage(new OrderItem().setColumn("created_at").setAsc(false));
-        Page<Order> orderPage=query()
-                .eq("user_id", UserContext.getUserId())
+        Page<Order> orderPage = query()
+                .eq("user_id", userId)
                 .page(page);
-        if (orderPage.getTotal() == 0){
+        if (orderPage.getTotal() == 0) {
+            // 缓存空结果防穿透
+            int emptyTtl = 60 + ThreadLocalRandom.current().nextInt(60);
+            stringRedisTemplate.opsForValue().set(listCacheKey, "", emptyTtl, TimeUnit.SECONDS);
             return Result.fail("没有订单");
         }
         //封装VO
-        List<OrderVO> orderVOS=orderPage.getRecords()
+        List<OrderVO> orderVOS = orderPage.getRecords()
                 .stream()
                 .map(this::getOrderVO)
                 .collect(Collectors.toList());
 
-        return Result.ok(new PageResult<>(orderPage.getTotal(), orderVOS));
+        PageResult<?> pageResult = new PageResult<>(orderPage.getTotal(), orderVOS);
+
+        // 写入缓存，随机 TTL 防雪崩
+        int ttl = RedisKeyConstant.LIST_CACHE_EXPIRE_TIME
+                + ThreadLocalRandom.current().nextInt(60 * 5);
+        try {
+            String json = objectMapper.writeValueAsString(pageResult);
+            stringRedisTemplate.opsForValue().set(listCacheKey, json, ttl, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            log.warn("订单列表缓存序列化失败, key={}", listCacheKey, e);
+        }
+
+        return Result.ok(pageResult);
     }
 
     /**
@@ -402,6 +444,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         }
         order.setStatus(OrderConstant.ORDER_STATUS_CANCEL);
         updateById(order);
+        evictOrderListCache(order.getUserId());// 清除列表缓存
 
         // 1. 数据库库存返还：sold = sold - seatCount
         boolean updated = trainStockService.update(
@@ -481,6 +524,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         //保存订单支付记录
         order.setPayTime(LocalDateTime.now());
         updateById(order);
+        evictOrderListCache(userId);// 清除列表缓存
         return Result.ok("支付成功");
     }
 
@@ -555,6 +599,16 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     }
 
     /**
+     * 清除用户的订单列表分页缓存（SCAN 匹配所有分页 key 后批量删除）
+     */
+    private void evictOrderListCache(Long userId) {
+        Set<String> keys = stringRedisTemplate.keys(RedisKeyConstant.ORDER_LIST_CACHE_PREFIX + userId + ":*");
+        if (keys != null && !keys.isEmpty()) {
+            stringRedisTemplate.delete(keys);
+        }
+    }
+
+    /**
      * 生成全局唯一订单号：RR + yyyyMMdd + 6位序列号
      */
     private String generateOrderNo() {
@@ -579,6 +633,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         order.setStatus(OrderConstant.ORDER_STATUS_SUCCESS);
         order.setWaitCount(0);
         updateById(order);//数据库更新订单信息
+        evictOrderListCache(order.getUserId());// 清除列表缓存
 
         // 更新列车余票
         boolean updated = trainStockService.update(
@@ -620,6 +675,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         order.setStatus(OrderConstant.ORDER_STATUS_FAILURE);
         order.setWaitCount(0);
         updateById(order);//数据库更新订单信息
+        evictOrderListCache(order.getUserId());// 清除列表缓存
 
         stringRedisTemplate.execute(
                 dequeueOrderScript,

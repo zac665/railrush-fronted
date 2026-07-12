@@ -2,6 +2,7 @@ package com.railrush.service.impl;
 
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.railrush.common.constant.OrderConstant;
+import com.railrush.common.constant.RedisKeyConstant;
 import com.railrush.common.result.Result;
 import com.railrush.common.util.JwtUtil;
 import com.railrush.common.util.RegexUtils;
@@ -24,6 +25,8 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Random;
+import java.util.concurrent.TimeUnit;
 
 @Slf4j
 @Service
@@ -76,9 +79,7 @@ public class AuthServiceImpl extends ServiceImpl<AuthMapper, User> implements Au
         if(authId == null){
             return Result.fail("用户不存在");
         }
-        if(stringRedisTemplate.opsForValue().get("auth:" + authId) == null){
 
-        }
         User auth = query().eq("id", authId).one();
         AuthProfileVO authProfileVO = new AuthProfileVO();
         BeanUtils.copyProperties(auth, authProfileVO);
