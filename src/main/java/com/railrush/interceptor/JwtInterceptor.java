@@ -2,6 +2,7 @@ package com.railrush.interceptor;
 
 import com.railrush.common.util.JwtUtil;
 import com.railrush.common.util.UserContext;
+import com.railrush.pojo.entity.User;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;

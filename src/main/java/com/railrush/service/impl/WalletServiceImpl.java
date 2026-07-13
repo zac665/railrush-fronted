@@ -26,6 +26,7 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
@@ -149,11 +150,30 @@ public class WalletServiceImpl extends ServiceImpl<WalletMapper, Wallet> impleme
         if(UserContext.getUserId() == null){
             return Result.fail("用户未登录");
         }
+        if(query().eq("user_id", UserContext.getUserId()).one() != null){
+            return Result.fail("钱包已存在");
+        }
         Wallet wallet = new Wallet();
         wallet.setUserId(UserContext.getUserId());
         wallet.setBalance(BigDecimal.ZERO);
         wallet.setUpdatedAt(LocalDateTime.now());
         save(wallet);
         return Result.ok("钱包注册成功");
+    }
+
+    @Override
+    public Result deleteWallet() {
+        if(UserContext.getUserId() == null){
+            return Result.fail("用户未登录");
+        }
+        removeById(query().eq("user_id", UserContext.getUserId()).one().getId());
+        evictWalletCache(UserContext.getUserId());
+        List<WalletRecord> walletRecords = walletRecordService.query()
+                .eq("user_id", UserContext.getUserId())
+                .list();
+        if(!walletRecords.isEmpty()){
+            walletRecords.stream().map(WalletRecord::getWalletId).forEach(walletRecordService::removeById);
+        }
+        return Result.ok("钱包删除成功");
     }
 }

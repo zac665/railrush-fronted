@@ -15,4 +15,6 @@ public interface WalletService extends IService<Wallet> {
     Result getWalletRecords(WalletRecordDTO walletRecordDTO);
 
     Result registerWallet();
+
+    Result deleteWallet();
 }

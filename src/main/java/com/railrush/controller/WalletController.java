@@ -51,4 +51,9 @@ public class WalletController {
     public Result registerWallet(){
         return walletService.registerWallet();
     }
+
+    @DeleteMapping
+    public Result deleteWallet(){
+        return walletService.deleteWallet();
+    }
 }

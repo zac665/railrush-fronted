@@ -245,7 +245,7 @@ public class AuthServiceImpl extends ServiceImpl<AuthMapper, User> implements Au
             return Result.fail("用户不存在");
         }
         if (!BCrypt.checkpw(passwordDTO.getOldPwd(), user.getPassword())) {
-            return Result.fail("当前密码错误");
+            return Result.fail("旧密码错误");
         }
         user.setPassword(BCrypt.hashpw(passwordDTO.getNewPwd()));
         updateById(user);
