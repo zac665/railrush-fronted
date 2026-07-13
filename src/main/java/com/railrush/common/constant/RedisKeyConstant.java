@@ -17,4 +17,10 @@ public class RedisKeyConstant {
     public static final String ORDER_LIST_CACHE_PREFIX = "railrush:order:list:cache:";
     //缓存过期时间
     public static final int LIST_CACHE_EXPIRE_TIME = 60 * 10; // 10 minutes
+    //车站缓存过期时间
+    public static final int STATION_CACHE_EXPIRE_TIME = 60 * 30; // 30 minutes
+    //缓存车站列表
+    public static final String STATION_LIST_CACHE_KEY = "railrush:station:list:cache";
+    //缓存用户
+    public static final String AUTH_CACHE_KEY = "railrush:auth:cache";
 }

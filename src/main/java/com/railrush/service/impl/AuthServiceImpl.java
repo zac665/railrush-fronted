@@ -1,6 +1,8 @@
 package com.railrush.service.impl;
 
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.railrush.common.constant.OrderConstant;
 import com.railrush.common.constant.RedisKeyConstant;
 import com.railrush.common.result.Result;
@@ -25,7 +27,7 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.util.List;
-import java.util.Random;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
 @Slf4j
@@ -39,6 +41,7 @@ public class AuthServiceImpl extends ServiceImpl<AuthMapper, User> implements Au
     private StringRedisTemplate stringRedisTemplate;
 
     private JwtUtil jwtUtil;
+    private final ObjectMapper objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());
 
     public AuthServiceImpl(JwtUtil jwtUtil){
         this.jwtUtil = jwtUtil;
@@ -79,7 +82,16 @@ public class AuthServiceImpl extends ServiceImpl<AuthMapper, User> implements Au
         if(authId == null){
             return Result.fail("用户不存在");
         }
-
+        String authCacheKey = RedisKeyConstant.AUTH_CACHE_KEY + authId;
+        String authCache = stringRedisTemplate.opsForValue().get(authCacheKey);
+        if (authCache != null){
+            try {
+                AuthProfileVO authProfileVO = objectMapper.readValue(authCache, AuthProfileVO.class);
+                return Result.ok(authProfileVO);
+            } catch (Exception e) {
+                log.warn("缓存数据解析失败", e);
+            }
+        }
         User auth = query().eq("id", authId).one();
         AuthProfileVO authProfileVO = new AuthProfileVO();
         BeanUtils.copyProperties(auth, authProfileVO);
@@ -104,6 +116,15 @@ public class AuthServiceImpl extends ServiceImpl<AuthMapper, User> implements Au
         stats.setTotalSpent(totalSpent);
         stats.setTraveled(traveled);
         authProfileVO.setStats(stats);
+
+        try {
+            int ttl=RedisKeyConstant.LIST_CACHE_EXPIRE_TIME
+                    + ThreadLocalRandom.current().nextInt(60 * 2);//+0~2分钟
+            stringRedisTemplate.opsForValue().set(authCacheKey, objectMapper.writeValueAsString(authProfileVO),
+                    ttl, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            log.warn("缓存数据写入失败", e);
+        }
         return Result.ok(authProfileVO);
     }
 
