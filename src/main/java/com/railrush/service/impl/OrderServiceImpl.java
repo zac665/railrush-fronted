@@ -20,6 +20,8 @@ import com.railrush.service.*;
 import jakarta.annotation.PostConstruct;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
+import org.redisson.api.RLock;
+import org.redisson.api.RedissonClient;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -60,6 +62,8 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     private WalletRecordService walletRecordService;
     @Autowired
     private RabbitTemplate rabbitTemplate;
+    @Autowired
+    private RedissonClient redissonClient;
 
     private DefaultRedisScript<Long> deductStockScript;// 扣减库存脚本
     private DefaultRedisScript<Long> enqueueOrderScript;// 入队脚本
@@ -435,43 +439,60 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
      */
     @Override
     public Result cancelOrder(String orderNo) {
-        Order order = query().eq("order_no", orderNo).one();
-        if (order == null) {
-            return Result.fail("订单不存在");
-        }
-        if (order.getStatus() != OrderConstant.ORDER_STATUS_SUCCESS) {
-            return Result.fail("该订单状态不可取消");
-        }
-        order.setStatus(OrderConstant.ORDER_STATUS_CANCEL);
-        updateById(order);
-        evictOrderListCache(order.getUserId());// 清除列表缓存
+        //添加分布式锁
+        RLock lock=redissonClient.getLock(RedisKeyConstant.ORDER_CANCEL_LOCK+orderNo);
+        boolean locked=false;
+        try {
+            locked = lock.tryLock(3, 10, TimeUnit.SECONDS);//每3秒尝试一次，10s过期
+            if (!locked) {
+                return Result.fail("订单正在处理中，请稍后重试");
+            }
+            Order order = query().eq("order_no", orderNo).one();
+            if (order == null) {
+                return Result.fail("订单不存在");
+            }
+            if (order.getStatus() != OrderConstant.ORDER_STATUS_SUCCESS) {
+                return Result.fail("该订单状态不可取消");
+            }
+            order.setStatus(OrderConstant.ORDER_STATUS_CANCEL);
+            updateById(order);
+            evictOrderListCache(order.getUserId());// 清除列表缓存
 
-        // 1. 数据库库存返还：sold = sold - seatCount
-        boolean updated = trainStockService.update(
-                new LambdaUpdateWrapper<TrainStock>()
-                        .eq(TrainStock::getTrainId, order.getTrainId())
-                        .eq(TrainStock::getTrainDate, order.getTrainDate())
-                        .eq(TrainStock::getSeatType, order.getSeatType())
-                        .setSql("sold = sold - " + order.getSeatCount())
-        );
-        if (!updated) {
-            log.error("订单{}数据库库存返还失败", order.getOrderNo());
-        }
+            // 1. 数据库库存返还：sold = sold - seatCount
+            boolean updated = trainStockService.update(
+                    new LambdaUpdateWrapper<TrainStock>()
+                            .eq(TrainStock::getTrainId, order.getTrainId())
+                            .eq(TrainStock::getTrainDate, order.getTrainDate())
+                            .eq(TrainStock::getSeatType, order.getSeatType())
+                            .setSql("sold = sold - " + order.getSeatCount())
+            );
+            if (!updated) {
+                log.error("订单{}数据库库存返还失败", order.getOrderNo());
+            }
 
-        // 2. Redis 库存返还：stockKey 增加 seatCount
-        String stockKey = RedisKeyConstant.STOCK_KEY_PREFIX
-                + order.getTrainNo() + ":"
-                + order.getTrainDate() + ":"
-                + order.getSeatType();
-        Long newStock = stringRedisTemplate.opsForValue().increment(stockKey, order.getSeatCount());
-        log.info("订单{}取消，Redis库存返还{}张，当前库存: {}", order.getOrderNo(), order.getSeatCount(), newStock);
+            // 2. Redis 库存返还：stockKey 增加 seatCount
+            String stockKey = RedisKeyConstant.STOCK_KEY_PREFIX
+                    + order.getTrainNo() + ":"
+                    + order.getTrainDate() + ":"
+                    + order.getSeatType();
+            Long newStock = stringRedisTemplate.opsForValue().increment(stockKey, order.getSeatCount());
+            log.info("订单{}取消，Redis库存返还{}张，当前库存: {}", order.getOrderNo(), order.getSeatCount(), newStock);
 
-        String successTimeKey = RedisKeyConstant.SUCCESS_TIME_PREFIX + order.getOrderNo();
-        Boolean deleted = stringRedisTemplate.delete(successTimeKey);
-        if (Boolean.TRUE.equals(deleted)) {
-            log.info("删除抢票成功时间{}", successTimeKey);
+            String successTimeKey = RedisKeyConstant.SUCCESS_TIME_PREFIX + order.getOrderNo();
+            Boolean deleted = stringRedisTemplate.delete(successTimeKey);
+            if (Boolean.TRUE.equals(deleted)) {
+                log.info("删除抢票成功时间{}", successTimeKey);
+            }
+            return Result.ok("订单已取消");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();// 恢复中断状态
+            log.warn("取消订单获取锁被中断,orderNo={}", orderNo,e);
+            return Result.fail("系统繁忙，请稍后重试");
+        } finally {
+            if(locked&&lock.isHeldByCurrentThread()){//判断是否是当前线程持有锁
+                lock.unlock();
+            }
         }
-        return Result.ok("订单已取消");
     }
 
     /**
@@ -483,49 +504,63 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         if (userId == null) {
             return Result.fail("用户未登录");
         }
-        Order order = query().eq("order_no", orderNo).one();
-        if (order == null) {
-            return Result.fail("订单不存在");
-        }
-        Integer payType = payOrderDTO.getPayType();
-        if (payType == null || payType < 1 || payType > 2) {
-            return Result.fail("支付类型错误");
-        }
-        BigDecimal amount = order.getTotalAmount();
-        if (amount == null ||amount.negate().doubleValue() >= 0) {
-            return Result.fail("支付金额不能小于等于零");
-        }
-        if (order.getStatus() != OrderConstant.ORDER_STATUS_SUCCESS) {
-            return Result.fail("该订单状态不可支付");
-        }
-        Wallet wallet = walletService.query().eq("user_id", userId).one();
-        if (wallet == null) {
-            return Result.fail("用户钱包未注册");
-        }
-        if (wallet.getBalance().doubleValue() < amount.doubleValue()) {
-            return Result.fail("钱包余额不足,请氪金!!!");
-        }
-        // 扣减钱包余额
-        wallet.setBalance(wallet.getBalance().subtract(amount));
-        walletService.updateById(wallet);
-        order.setStatus(OrderConstant.ORDER_STATUS_PAID);
-        updateById(order);
+        RLock lock=redissonClient.getLock(RedisKeyConstant.ORDER_PAY_LOCK+orderNo);
+        boolean locked = false;
+        try {
+            Order order = query().eq("order_no", orderNo).one();
+            if (order == null) {
+                return Result.fail("订单不存在");
+            }
+            Integer payType = payOrderDTO.getPayType();
+            if (payType == null || payType < 1 || payType > 2) {
+                return Result.fail("支付类型错误");
+            }
+            BigDecimal amount = order.getTotalAmount();
+            if (amount == null ||amount.negate().doubleValue() >= 0) {
+                return Result.fail("支付金额不能小于等于零");
+            }
+            if (order.getStatus() != OrderConstant.ORDER_STATUS_SUCCESS) {
+                return Result.fail("该订单状态不可支付");
+            }
+            Wallet wallet = walletService.query().eq("user_id", userId).one();
+            if (wallet == null) {
+                return Result.fail("用户钱包未注册");
+            }
+            if (wallet.getBalance().doubleValue() < amount.doubleValue()) {
+                return Result.fail("钱包余额不足,请氪金!!!");
+            }
+            // 扣减钱包余额
+            wallet.setBalance(wallet.getBalance().subtract(amount));
+            walletService.updateById(wallet);
+            order.setStatus(OrderConstant.ORDER_STATUS_PAID);
+            updateById(order);
 
-        // 保存钱包记录
-        WalletRecord walletRecord = new WalletRecord();
-        walletRecord.setUserId(userId);
-        walletRecord.setWalletId(wallet.getId());
-        walletRecord.setAmount(amount.negate()); // 设置金额为负值表示支出
-        walletRecord.setType(WalletConstant.WALLET_RECORD_CONSUME);
-        walletRecord.setOrderId(order.getId());
-        walletRecord.setRemark("支付订单:" + orderNo);
-        walletRecord.setCreatedAt(LocalDateTime.now());
-        walletRecordService.save(walletRecord);
-        //保存订单支付记录
-        order.setPayTime(LocalDateTime.now());
-        updateById(order);
-        evictOrderListCache(userId);// 清除列表缓存
-        return Result.ok("支付成功");
+            // 保存钱包记录
+            WalletRecord walletRecord = new WalletRecord();
+            walletRecord.setUserId(userId);
+            walletRecord.setWalletId(wallet.getId());
+            walletRecord.setAmount(amount.negate()); // 设置金额为负值表示支出
+            walletRecord.setType(WalletConstant.WALLET_RECORD_CONSUME);
+            walletRecord.setOrderId(order.getId());
+            walletRecord.setRemark("支付订单:" + orderNo);
+            walletRecord.setCreatedAt(LocalDateTime.now());
+            walletRecordService.save(walletRecord);
+            //保存订单支付记录
+            order.setPayTime(LocalDateTime.now());
+            updateById(order);
+            evictOrderListCache(userId);// 清除列表缓存
+            return Result.ok("支付成功");
+        } catch (Exception e) {
+            //不恢复中断状态，上层框架无法感知中断，可能导致线程无法正常关闭
+            Thread.currentThread().interrupt();
+            log.warn("支付订单获取锁被中断,orderNo={}", orderNo,e);
+            return Result.fail("系统繁忙，请稍后重试");
+        } finally {
+            //防止锁超时自动释放后误删别人的锁
+            if(locked&&lock.isHeldByCurrentThread()){//判断是否是当前线程持有锁
+                lock.unlock();
+            }
+        }
     }
 
     /**

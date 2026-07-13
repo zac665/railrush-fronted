@@ -1,8 +1,11 @@
 package com.railrush.service.impl;
 
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.railrush.common.constant.OrderConstant;
+import com.railrush.common.constant.RedisKeyConstant;
 import com.railrush.common.constant.RefundConstant;
 import com.railrush.common.result.Result;
+import com.railrush.common.util.UserContext;
 import com.railrush.mapper.OrderMapper;
 import com.railrush.mapper.RefundMapper;
 import com.railrush.pojo.dto.RefundDTO;
@@ -15,6 +18,8 @@ import com.railrush.service.OrderService;
 import com.railrush.service.RefundService;
 import com.railrush.service.TrainService;
 import lombok.extern.slf4j.Slf4j;
+import org.redisson.api.RLock;
+import org.redisson.api.RedissonClient;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -23,6 +28,7 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 @Service
 @Slf4j
@@ -34,37 +40,65 @@ public class RefundServiceImpl extends ServiceImpl<RefundMapper, Refund> impleme
     private OrderMapper orderMapper;
     @Autowired
     private RabbitTemplate rabbitTemplate;
+    @Autowired
+    private RedissonClient redissonClient;
 
     @Override
     public Result refund(String orderNo, RefundDTO refundDTO) {
-        Order order = orderMapper.selectByOrderNo(orderNo);
-        if(order == null) return Result.fail("订单不存在");
-        Long userId = order.getUserId();
-        if(userId==null) return Result.fail("用户未登录");
-        Long orderId = order.getId();
-        LocalDateTime time=LocalDateTime.of(order.getTrainDate(), order.getStartTime().toLocalTime());
-        //不在退票有效时间前
-        if(!LocalDateTime.now().isBefore(time.minusHours(RefundConstant.REFUND_TIMEOUT))){
-            return Result.fail("退票时间已过");
+        Long currentUserId = UserContext.getUserId();
+        if (currentUserId == null) {
+            return Result.fail("用户未登录");
         }
-        Map<String, Object> map = new HashMap<>();
-        map.put("orderId", orderId);
-        map.put("userId", userId);
-        map.put("orderNo", order.getOrderNo());
-        OrderDetail orderDetail = orderServiceImpl.getOrderDetail(order);
-        map.put("totalAmount", orderDetail.getTotalAmount());
-        map.put("refundFee", orderDetail.getRefundFee());
-        map.put("refundAmount", orderDetail.getRefundAmount());
-        map.put("reason", refundDTO.getReason());
-        if(refundDTO.getRemark() != null){
-            map.put("remark", refundDTO.getRemark());
+        RLock lock = redissonClient.getLock(RedisKeyConstant.ORDER_REFUND_LOCK + orderNo);
+        boolean locked = false;
+        try {
+            locked = lock.tryLock(3, 10, TimeUnit.SECONDS);
+            if (!locked) {
+                return Result.fail("退票正在处理中，请稍后再试");
+            }
+            Order order = orderMapper.selectByOrderNo(orderNo);
+            if (order == null) {
+                return Result.fail("订单不存在");
+            }
+            if (!currentUserId.equals(order.getUserId())) {
+                return Result.fail("无权操作此订单");
+            }
+            if (order.getStatus() != OrderConstant.ORDER_STATUS_PAID) {
+                return Result.fail("该订单状态不可退票");
+            }
+            Refund existRefund = query().eq("order_no", orderNo).one();
+            if (existRefund != null) {
+                return Result.fail("该订单已申请退票");
+            }
+            LocalDateTime time = LocalDateTime.of(order.getTrainDate(), order.getStartTime().toLocalTime());
+            if (!LocalDateTime.now().isBefore(time.minusHours(RefundConstant.REFUND_TIMEOUT))) {
+                return Result.fail("退票时间已过");
+            }
+            OrderDetail orderDetail = orderServiceImpl.getOrderDetail(order);
+            Map<String, Object> map = new HashMap<>();
+            map.put("orderId", order.getId());
+            map.put("userId", order.getUserId());
+            map.put("orderNo", order.getOrderNo());
+            map.put("totalAmount", orderDetail.getTotalAmount());
+            map.put("refundFee", orderDetail.getRefundFee());
+            map.put("refundAmount", orderDetail.getRefundAmount());
+            map.put("reason", refundDTO.getReason());
+            if (refundDTO.getRemark() != null) {
+                map.put("remark", refundDTO.getRemark());
+            }
+            map.put("status", 0);
+            map.put("createdAt", LocalDateTime.now());
+            rabbitTemplate.convertAndSend(RefundConstant.REFUND_QUEUE, map);
+            return Result.ok();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.warn("退票获取锁被中断, orderNo={}", orderNo, e);
+            return Result.fail("系统繁忙，请稍后重试");
+        } finally {
+            if (locked && lock.isHeldByCurrentThread()) {
+                lock.unlock();
+            }
         }
-        map.put("status", 0);
-        map.put("createdAt", LocalDateTime.now());
-        //消息队列
-        rabbitTemplate.convertAndSend(RefundConstant.REFUND_QUEUE, map);
-
-        return Result.ok();
     }
 
     @Override

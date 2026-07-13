@@ -23,4 +23,14 @@ public class RedisKeyConstant {
     public static final String STATION_LIST_CACHE_KEY = "railrush:station:list:cache";
     //缓存用户
     public static final String AUTH_CACHE_KEY = "railrush:auth:cache";
+    //缓存车次列表
+    public static final String TRAIN_LIST_CACHE_KEY = "railrush:train:list:cache";
+    //订单取消锁
+    public static final String ORDER_CANCEL_LOCK = "railrush:order:cancel:lock";
+    //订单支付锁
+    public static final String ORDER_PAY_LOCK = "railrush:order:pay:lock";
+    //退款锁
+    public static final String ORDER_REFUND_LOCK = "railrush:order:refund:lock";
+    //钱包充值锁
+    public static final String WALLET_RECHARGE_LOCK = "railrush:wallet:recharge:lock";
 }
