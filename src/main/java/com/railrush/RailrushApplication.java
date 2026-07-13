@@ -14,6 +14,7 @@ public class RailrushApplication {
         SpringApplication.run(RailrushApplication.class, args);
     }
 
+    // 消息转换器
     @Bean
     public MessageConverter jackson2JsonMessageConverter() {
         return new Jackson2JsonMessageConverter();

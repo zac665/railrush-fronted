@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.OrderItem;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.railrush.common.constant.RedisKeyConstant;
 import com.railrush.common.result.PageResult;
 import com.railrush.common.result.Result;
 import com.railrush.common.util.UserContext;
@@ -16,9 +17,9 @@ import com.railrush.mapper.TrainMapper;
 import com.railrush.pojo.entity.Train;
 import com.railrush.pojo.entity.TrainStock;
 import com.railrush.pojo.vo.TrainStockVO;
-import com.railrush.service.AuthService;
 import com.railrush.service.TrainStockService;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -35,6 +36,8 @@ public class TrainStockServiceImpl extends ServiceImpl<TrainStockMapper, TrainSt
     private TrainMapper trainMapper;
     @Autowired
     private AuthMapper authMapper;
+    @Autowired
+    private StringRedisTemplate stringRedisTemplate;
 
     @Override
     public Result getTrainStocks(TrainStockDTO trainStockDTO) {
@@ -99,6 +102,8 @@ public class TrainStockServiceImpl extends ServiceImpl<TrainStockMapper, TrainSt
         trainStock.setTotal(total);
         trainStock.setSold(0);
         save(trainStock);
+        evictTrainsCache(trainDate);
+
         return Result.ok("添加成功");
     }
 
@@ -132,6 +137,8 @@ public class TrainStockServiceImpl extends ServiceImpl<TrainStockMapper, TrainSt
         trainStock.setPrice(price);
         trainStock.setTotal(total);
         updateById(trainStock);
+        evictTrainsCache(trainDate);
+
         return Result.ok("修改成功");
     }
 
@@ -158,4 +165,17 @@ public class TrainStockServiceImpl extends ServiceImpl<TrainStockMapper, TrainSt
         }
         return 1;
     }
+
+    private void evictTrainsCache(LocalDate trainDate) {
+        if(trainDate == null){
+            return;
+        }
+        //按前缀 SCAN 匹配删除
+        String pattern= RedisKeyConstant.TRAIN_LIST_CACHE_KEY+"*:" +trainDate;
+        Set<String> cacheKeys=stringRedisTemplate.keys(pattern);
+        if(cacheKeys!=null && !cacheKeys.isEmpty()){
+            stringRedisTemplate.delete(cacheKeys);
+        }
+    }
 }
+

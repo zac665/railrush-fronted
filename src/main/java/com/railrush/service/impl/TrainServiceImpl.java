@@ -50,6 +50,7 @@ public class TrainServiceImpl extends ServiceImpl<TrainMapper, Train> implements
         String cache = stringRedisTemplate.opsForValue().get(cacheKey);
         if (cache != null) {
             if(cache.isEmpty()){
+                stringRedisTemplate.opsForValue().set(cacheKey, "", RedisKeyConstant.NULL_VALUE_CACHE_EXPIRE_TIME, TimeUnit.SECONDS);
                 return Result.fail("缓存暂无符合条件车次");
             }
             try {

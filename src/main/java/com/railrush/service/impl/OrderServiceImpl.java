@@ -73,20 +73,20 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     private final ObjectMapper objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());// JSON工具
 
     @PostConstruct
-    public void init(){
-        deductStockScript=new DefaultRedisScript<>();
+    public void init() {
+        deductStockScript = new DefaultRedisScript<>();
         deductStockScript.setLocation(new ClassPathResource("lua/deduct_stock.lua"));
         deductStockScript.setResultType(Long.class);
-        enqueueOrderScript=new DefaultRedisScript<>();
+        enqueueOrderScript = new DefaultRedisScript<>();
         enqueueOrderScript.setLocation(new ClassPathResource("lua/enqueue_order.lua"));
         enqueueOrderScript.setResultType(Long.class);
-        getQueuePositionScript=new DefaultRedisScript<>();
+        getQueuePositionScript = new DefaultRedisScript<>();
         getQueuePositionScript.setLocation(new ClassPathResource("lua/get_queue_position.lua"));
         getQueuePositionScript.setResultType(Long.class);
-        dequeueOrderScript=new DefaultRedisScript<>();
+        dequeueOrderScript = new DefaultRedisScript<>();
         dequeueOrderScript.setLocation(new ClassPathResource("lua/dequeue_order.lua"));
         dequeueOrderScript.setResultType(Long.class);
-        validateDeleteTokenScript=new DefaultRedisScript<>();
+        validateDeleteTokenScript = new DefaultRedisScript<>();
         validateDeleteTokenScript.setLocation(new ClassPathResource("lua/validate_delete_token.lua"));
         validateDeleteTokenScript.setResultType(Long.class);
     }
@@ -116,12 +116,12 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 
         // 3. 封装存储已选中座位
         Train t = trainService.query().eq("train_no", orderConfirmDTO.getTrainNo()).one();
-        if(t==null){
+        if (t == null) {
             return Result.fail("车次不存在");
         }
-        List<String> soldSeats=new ArrayList<>();
+        List<String> soldSeats = new ArrayList<>();
         //获取已被选中的座位
-        List<String> activeOrderNos=query()
+        List<String> activeOrderNos = query()
                 .eq("train_id", t.getId())
                 .eq("train_date", orderConfirmDTO.getTrainDate())
                 .eq("seat_type", orderConfirmDTO.getSeatType())
@@ -130,13 +130,13 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                         OrderConstant.ORDER_STATUS_PAID)
                 .list()
                 .stream().map(Order::getOrderNo).collect(Collectors.toList());
-        if(!activeOrderNos.isEmpty()){
-            soldSeats=orderTicketService.query()
+        if (!activeOrderNos.isEmpty()) {
+            soldSeats = orderTicketService.query()
                     .in("order_no", activeOrderNos)
                     .eq("seat_type", orderConfirmDTO.getSeatType())
                     .list()
                     .stream()
-                    .map(ot->ot.getSeatNo())
+                    .map(ot -> ot.getSeatNo())
                     .filter(seatNo -> seatNo != null && !seatNo.isEmpty())
                     .collect(Collectors.toList());
         }
@@ -274,7 +274,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     @Override
     public Result status(String orderNo) {
         Order order = query().eq("order_no", orderNo).one();
-        if (order == null){
+        if (order == null) {
             return Result.fail("订单不存在");
         }
         Integer status = order.getStatus();
@@ -300,10 +300,10 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         }
         //排队中
         if (status == OrderConstant.ORDER_STATUS_WAITING) {
-            String queueKey=RedisKeyConstant.QUEUE_KEY_PREFIX
-                    +order.getTrainNo()+":"
-                    +order.getTrainDate()+":"
-                    +order.getSeatType();
+            String queueKey = RedisKeyConstant.QUEUE_KEY_PREFIX
+                    + order.getTrainNo() + ":"
+                    + order.getTrainDate() + ":"
+                    + order.getSeatType();
             //0在最前面，-1表示不在队列中,其余表示在队列的具体位置
             Long position = stringRedisTemplate.execute(
                     getQueuePositionScript,
@@ -311,7 +311,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                     order.getOrderNo()// ARGV[1]：订单号
             );
             //设置排队位置
-            orderStatusVO.setWaitCount(position!=null&&position>=0?
+            orderStatusVO.setWaitCount(position != null && position >= 0 ?
                     position.intValue() : 0);
         }
         return Result.ok(orderStatusVO);
@@ -378,11 +378,30 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
      */
     @Override
     public Result getOrderDetails(String orderNo) {
+        String cacheKey = RedisKeyConstant.ORDER_DETAIL_CACHE_PREFIX + orderNo;
+        String cache = stringRedisTemplate.opsForValue().get(cacheKey);
+        if (cache != null) {
+            try {
+                OrderDetail orderDetail = objectMapper.readValue(cache, OrderDetail.class);
+                return Result.ok(orderDetail);
+            } catch (Exception e) {
+                log.warn("订单详情缓存反序列化失败, key={}", cacheKey, e);
+            }
+        }
         Order order = query().eq("order_no", orderNo).one();
-        if(order == null){
+        if (order == null) {
             return Result.fail("订单不存在");
         }
         OrderDetail orderDetail = getOrderDetail(order);
+
+        try {
+            String cachevalue = objectMapper.writeValueAsString(orderDetail);
+            int ttl = RedisKeyConstant.LIST_CACHE_EXPIRE_TIME
+                    + ThreadLocalRandom.current().nextInt(60 * 2);
+            stringRedisTemplate.opsForValue().set(cacheKey, cachevalue, ttl, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            log.warn("订单详情缓存序列化失败, key={}", cacheKey, e);
+        }
         return Result.ok(orderDetail);
     }
 
@@ -440,8 +459,8 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     @Override
     public Result cancelOrder(String orderNo) {
         //添加分布式锁
-        RLock lock=redissonClient.getLock(RedisKeyConstant.ORDER_CANCEL_LOCK+orderNo);
-        boolean locked=false;
+        RLock lock = redissonClient.getLock(RedisKeyConstant.ORDER_CANCEL_LOCK + orderNo);
+        boolean locked = false;
         try {
             locked = lock.tryLock(3, 10, TimeUnit.SECONDS);//每3秒尝试一次，10s过期
             if (!locked) {
@@ -457,6 +476,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             order.setStatus(OrderConstant.ORDER_STATUS_CANCEL);
             updateById(order);
             evictOrderListCache(order.getUserId());// 清除列表缓存
+            evictOrderDetailCache(orderNo);// 清除详情缓存
 
             // 1. 数据库库存返还：sold = sold - seatCount
             boolean updated = trainStockService.update(
@@ -486,10 +506,10 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             return Result.ok("订单已取消");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();// 恢复中断状态
-            log.warn("取消订单获取锁被中断,orderNo={}", orderNo,e);
+            log.warn("取消订单获取锁被中断,orderNo={}", orderNo, e);
             return Result.fail("系统繁忙，请稍后重试");
         } finally {
-            if(locked&&lock.isHeldByCurrentThread()){//判断是否是当前线程持有锁
+            if (locked && lock.isHeldByCurrentThread()) {//判断是否是当前线程持有锁
                 lock.unlock();
             }
         }
@@ -504,10 +524,22 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         if (userId == null) {
             return Result.fail("用户未登录");
         }
-        RLock lock=redissonClient.getLock(RedisKeyConstant.ORDER_PAY_LOCK+orderNo);
+        RLock lock = redissonClient.getLock(RedisKeyConstant.ORDER_PAY_LOCK + orderNo);
+        //ORDER_PAY_LOCK 锁的是 orderNo，不是 userId。同一用户可以同时支付不同的订单。
+        RLock walletLock = redissonClient.getLock(RedisKeyConstant.WALLET_PAY_LOCK + userId);
         boolean locked = false;
+        boolean walletLocked = false;
         try {
+            locked = lock.tryLock(3, 10, TimeUnit.SECONDS);
+            if(!locked){
+                return Result.fail("订单正在处理中，请稍后重试");
+            }
+            walletLocked=walletLock.tryLock(3, 10, TimeUnit.SECONDS);
             Order order = query().eq("order_no", orderNo).one();
+            if(!walletLocked){
+                return Result.fail("钱包正在处理中，请稍后重试");
+            }
+
             if (order == null) {
                 return Result.fail("订单不存在");
             }
@@ -516,7 +548,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                 return Result.fail("支付类型错误");
             }
             BigDecimal amount = order.getTotalAmount();
-            if (amount == null ||amount.negate().doubleValue() >= 0) {
+            if (amount == null || amount.negate().doubleValue() >= 0) {
                 return Result.fail("支付金额不能小于等于零");
             }
             if (order.getStatus() != OrderConstant.ORDER_STATUS_SUCCESS) {
@@ -532,8 +564,14 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             // 扣减钱包余额
             wallet.setBalance(wallet.getBalance().subtract(amount));
             walletService.updateById(wallet);
+            evictWalletCache(userId);
+
+            //更新订单
             order.setStatus(OrderConstant.ORDER_STATUS_PAID);
+            order.setPayTime(LocalDateTime.now());
             updateById(order);
+            evictOrderListCache(userId);// 清除列表缓存
+            evictOrderDetailCache(orderNo);// 清除详情缓存
 
             // 保存钱包记录
             WalletRecord walletRecord = new WalletRecord();
@@ -545,20 +583,20 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             walletRecord.setRemark("支付订单:" + orderNo);
             walletRecord.setCreatedAt(LocalDateTime.now());
             walletRecordService.save(walletRecord);
-            //保存订单支付记录
-            order.setPayTime(LocalDateTime.now());
-            updateById(order);
-            evictOrderListCache(userId);// 清除列表缓存
+
             return Result.ok("支付成功");
         } catch (Exception e) {
             //不恢复中断状态，上层框架无法感知中断，可能导致线程无法正常关闭
             Thread.currentThread().interrupt();
-            log.warn("支付订单获取锁被中断,orderNo={}", orderNo,e);
+            log.warn("支付订单获取锁被中断,orderNo={}", orderNo, e);
             return Result.fail("系统繁忙，请稍后重试");
         } finally {
             //防止锁超时自动释放后误删别人的锁
-            if(locked&&lock.isHeldByCurrentThread()){//判断是否是当前线程持有锁
+            if (locked && lock.isHeldByCurrentThread()) {//判断是否是当前线程持有锁
                 lock.unlock();
+            }
+            if (walletLocked && walletLock.isHeldByCurrentThread()) {
+                walletLock.unlock();
             }
         }
     }
@@ -570,7 +608,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         for (int i = 0; i < orderSubmitDTO.getPassengerIds().size(); i++) {
             Long passengerId = orderSubmitDTO.getPassengerIds().get(i);
             Passenger p = passengerService.query().eq("id", passengerId).one();
-            if(p != null){
+            if (p != null) {
                 OrderTicket orderTicket = new OrderTicket();
                 orderTicket.setOrderNo(orderNo);
                 orderTicket.setPassengerId(passengerId);
@@ -593,12 +631,12 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         orderVO.setId(order.getId());
         orderVO.setOrderNo(order.getOrderNo());
         orderVO.setTrainNo(order.getTrainNo());
-        orderVO.setRouteText(order.getFromStationName()+
-                "->"+ order.getToStationName());
+        orderVO.setRouteText(order.getFromStationName() +
+                "->" + order.getToStationName());
         orderVO.setTrainDate(order.getTrainDate().toString());
         orderVO.setTotalAmount(order.getTotalAmount());
         orderVO.setStatus(order.getStatus());
-        orderVO.setStatusText(switch (order.getStatus()){
+        orderVO.setStatusText(switch (order.getStatus()) {
             case 0 -> "排队中";
             case 1 -> "待支付";
             case 2 -> "失败";
@@ -642,6 +680,19 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             stringRedisTemplate.delete(keys);
         }
     }
+    /**
+     * 清除订单详情缓存
+     */
+    private void evictOrderDetailCache(String orderNo) {
+        stringRedisTemplate.delete(RedisKeyConstant.ORDER_DETAIL_CACHE_PREFIX + orderNo);
+    }
+
+    /**
+     * 清除钱包缓存
+     */
+    private void evictWalletCache(Long userId) {
+        stringRedisTemplate.delete(RedisKeyConstant.WALLET_CACHE_PREFIX + userId);
+    }
 
     /**
      * 生成全局唯一订单号：RR + yyyyMMdd + 6位序列号
@@ -659,9 +710,9 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     /**
      * 处理订单成功,数据库更新订单状态和列车余票,并从排队队列中移除订单
      */
-    public void processOrderSuccess(Long orderId,String orderNo,String queueKey) {
+    public void processOrderSuccess(Long orderId, String orderNo, String queueKey) {
         Order order = query().eq("id", orderId).one();
-        if (order == null){
+        if (order == null) {
             log.error("订单{}处理失败，订单不存在", orderNo);
             return;
         }
@@ -669,6 +720,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         order.setWaitCount(0);
         updateById(order);//数据库更新订单信息
         evictOrderListCache(order.getUserId());// 清除列表缓存
+        evictOrderDetailCache(orderNo);// 清除详情缓存
 
         // 更新列车余票
         boolean updated = trainStockService.update(
@@ -696,27 +748,28 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                 Collections.singletonList(queueKey), // KEYS 参数：排队队列 key
                 orderNo// ARGV[1]：订单号
         );
-        log.info("订单{}处理成功",orderNo);
+        log.info("订单{}处理成功", orderNo);
     }
 
     /**
      * 处理订单失败,数据库更新订单状态,并从排队队列中移除订单
      */
-    public void processOrderFailure(Long orderId,String orderNo,String queueKey) {
+    public void processOrderFailure(Long orderId, String orderNo, String queueKey) {
         Order order = query().eq("id", orderId).one();
-        if (order == null){
+        if (order == null) {
             return;
         }
         order.setStatus(OrderConstant.ORDER_STATUS_FAILURE);
         order.setWaitCount(0);
         updateById(order);//数据库更新订单信息
         evictOrderListCache(order.getUserId());// 清除列表缓存
+        evictOrderDetailCache(orderNo);// 清除详情缓存
 
         stringRedisTemplate.execute(
                 dequeueOrderScript,
                 Collections.singletonList(queueKey), // KEYS 参数：排队队列 key
                 orderNo// ARGV[1]：订单号
         );
-        log.info("订单{}处理失败",orderNo);
+        log.info("订单{}处理失败", orderNo);
     }
 }

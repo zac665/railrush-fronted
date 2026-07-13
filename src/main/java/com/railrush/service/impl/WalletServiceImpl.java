@@ -3,6 +3,8 @@ package com.railrush.service.impl;
 import com.baomidou.mybatisplus.core.metadata.OrderItem;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.railrush.common.constant.RedisKeyConstant;
 import com.railrush.common.constant.WalletConstant;
 import com.railrush.common.result.Result;
@@ -19,10 +21,12 @@ import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
 @Service
@@ -33,6 +37,13 @@ public class WalletServiceImpl extends ServiceImpl<WalletMapper, Wallet> impleme
     private WalletRecordService walletRecordService;
     @Autowired
     private RedissonClient redissonClient;
+    @Autowired
+    private StringRedisTemplate stringRedisTemplate;
+    private final ObjectMapper objectMapper=new ObjectMapper().registerModule(new JavaTimeModule());
+
+    private void evictWalletCache(Long userId){
+        stringRedisTemplate.delete(RedisKeyConstant.WALLET_CACHE_PREFIX+userId);
+    }
 
     @Override
     public Result getWallet() {
@@ -40,12 +51,29 @@ public class WalletServiceImpl extends ServiceImpl<WalletMapper, Wallet> impleme
         if(userId == null){
             return Result.fail("用户未登录");
         }
+        String cacheKey=RedisKeyConstant.WALLET_CACHE_PREFIX+userId;
+        String cache=stringRedisTemplate.opsForValue().get(cacheKey);
+        if(cache!=null){
+            try{
+                return Result.ok(objectMapper.readValue(cache, WalletVO.class));
+            }catch (Exception e){
+                log.warn("缓存数据解析失败, cache: {}", cache, e);
+            }
+        }
         Wallet wallet = query().eq(userId != null, "user_id", userId).one();
         if(wallet ==null){
             return Result.fail("钱包未注册");
         }
         WalletVO walletVO =new WalletVO();
         walletVO.setBalance(wallet.getBalance());
+        try {
+            String cacheValue = objectMapper.writeValueAsString(walletVO);
+            int ttl=RedisKeyConstant.LIST_CACHE_EXPIRE_TIME
+                    + ThreadLocalRandom.current().nextInt(60*2);
+            stringRedisTemplate.opsForValue().set(cacheKey, cacheValue, ttl, TimeUnit.SECONDS);
+        }catch (Exception e){
+            log.warn("缓存数据写入失败, walletVO: {}", walletVO, e);
+        }
         return Result.ok(walletVO);
     }
 
@@ -77,6 +105,8 @@ public class WalletServiceImpl extends ServiceImpl<WalletMapper, Wallet> impleme
             wallet.setBalance(wallet.getBalance().add(amount));
             wallet.setUpdatedAt(LocalDateTime.now());
             updateById(wallet);
+            // 删除缓存
+            evictWalletCache(userId);
             // 添加钱包记录
             WalletRecord walletRecord = new WalletRecord();
             walletRecord.setUserId(userId);
