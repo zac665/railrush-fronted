@@ -2,12 +2,7 @@ package com.railrush.service.impl;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.railrush.common.constant.RedisKeyConstant;
-import com.railrush.common.result.PageResult;
 import com.railrush.common.result.Result;
 import com.railrush.common.util.RegexUtils;
 import com.railrush.common.util.UserContext;
@@ -22,61 +17,29 @@ import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
-import java.util.List;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
-import java.util.stream.Collectors;
 
 @Service
 @Slf4j
 public class PassengerServiceImpl extends ServiceImpl<PassengerMapper, Passenger> implements PassengerService {
 
-    private final ObjectMapper objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());
-    @Autowired
-    private StringRedisTemplate stringRedisTemplate;
     @Autowired
     private RedissonClient redissonClient;
 
-    private void evictPassengersCache(Long userId) {
-        stringRedisTemplate.delete(RedisKeyConstant.PASSENGER_LIST_CACHE_PREFIX + userId);
-    }
     @Override
     public Result getPassengers(PassengerDTO passengerDTO) {
         Long userId= UserContext.getUserId();
         if(userId == null){
             return Result.fail("用户未登录");
         }
-        String cacheKey= RedisKeyConstant.PASSENGER_LIST_CACHE_PREFIX
-                +userId;
-        String cache = stringRedisTemplate.opsForValue().get(cacheKey);
-        if (cache != null) {
-            if(cache.isEmpty()){
-                return Result.fail("没有乘客信息");
-            }
-            try {
-                PageDTO<PassengerVO> pageDTO = objectMapper.readValue(cache, new TypeReference<PageDTO<PassengerVO>>() {});
-                return Result.ok(pageDTO);
-            } catch (JsonProcessingException e) {
-                log.warn("乘客列表缓存反序列化失败, key={}", cacheKey, e);
-            }
-        }
         Page<Passenger> page=passengerDTO.toMPPage();
         Page<Passenger> passengerPage = query().eq("user_id", userId).page(page);
         if(passengerPage.getTotal() == 0){
-            return Result.fail("没有乘客信息");
+            return Result.ok(new PageDTO<PassengerVO>());
         }
         PageDTO<PassengerVO> pageDTO = PageDTO.of(passengerPage, PassengerVO.class);
-        try{
-            String cacheValue = objectMapper.writeValueAsString(pageDTO);
-            int ttl=RedisKeyConstant.LIST_CACHE_EXPIRE_TIME
-                    + ThreadLocalRandom.current().nextInt(60*2);
-            stringRedisTemplate.opsForValue().set(cacheKey, cacheValue, ttl, TimeUnit.SECONDS);
-        }catch (Exception e){
-            log.warn("乘客列表缓存序列化失败, key={}", cacheKey, e);
-        }
         return Result.ok(pageDTO);
     }
 
@@ -110,7 +73,6 @@ public class PassengerServiceImpl extends ServiceImpl<PassengerMapper, Passenger
             passenger.setIdCard(idCard);
             passenger.setUserId(UserContext.getUserId());
             save(passenger);
-            evictPassengersCache(UserContext.getUserId());
 
             PassengerVO passengerVO = new PassengerVO();
             BeanUtils.copyProperties(passenger, passengerVO);
@@ -141,7 +103,6 @@ public class PassengerServiceImpl extends ServiceImpl<PassengerMapper, Passenger
             return Result.fail("乘客不存在或无权删除");
         }
         removeById(id);
-        evictPassengersCache(UserContext.getUserId());
         return Result.ok();
     }
 
@@ -163,7 +124,6 @@ public class PassengerServiceImpl extends ServiceImpl<PassengerMapper, Passenger
         passenger.setIdCard(idCard);
         passenger.setPhone(phone);
         updateById(passenger);
-        evictPassengersCache(UserContext.getUserId());
 
         return Result.ok();
     }

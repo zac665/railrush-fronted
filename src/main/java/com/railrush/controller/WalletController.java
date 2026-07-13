@@ -46,4 +46,9 @@ public class WalletController {
     public Result getWalletRecords(WalletRecordDTO walletRecordDTO){
         return walletService.getWalletRecords(walletRecordDTO);
     }
+
+    @PostMapping("/register")
+    public Result registerWallet(){
+        return walletService.registerWallet();
+    }
 }

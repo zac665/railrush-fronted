@@ -5,8 +5,8 @@
 -- 原理：Lua 脚本在 Redis 中单线程原子执行，不会被其他命令打断
 --
 -- 输入参数：
---   KEYS[1] = 库存 key，格式: railrush:stock:{trainId}:{date}:{seatType}
---             例如: railrush:stock:1:2024-10-01:1
+--   KEYS[1] = 库存 key，格式: railrush:stock:{trainNo}:{date}:{seatType}
+--             例如: railrush:stock:G1101:2024-10-01:1
 --   ARGV[1] = 需要扣减的数量（如购买 3 张票则传 3）
 --
 -- 返回值：

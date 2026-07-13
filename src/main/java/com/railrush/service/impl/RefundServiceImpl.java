@@ -11,12 +11,9 @@ import com.railrush.mapper.RefundMapper;
 import com.railrush.pojo.dto.RefundDTO;
 import com.railrush.pojo.entity.Order;
 import com.railrush.pojo.entity.Refund;
-import com.railrush.pojo.entity.Train;
 import com.railrush.pojo.vo.OrderDetail;
 import com.railrush.pojo.vo.RefundVO;
-import com.railrush.service.OrderService;
 import com.railrush.service.RefundService;
-import com.railrush.service.TrainService;
 import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
@@ -75,19 +72,31 @@ public class RefundServiceImpl extends ServiceImpl<RefundMapper, Refund> impleme
                 return Result.fail("退票时间已过");
             }
             OrderDetail orderDetail = orderServiceImpl.getOrderDetail(order);
+            // 先创建退款记录，状态为处理中
+            Refund refund = new Refund();
+            refund.setOrderId(order.getId());
+            refund.setUserId(order.getUserId());
+            refund.setOrderNo(order.getOrderNo());
+            refund.setTotalAmount(orderDetail.getTotalAmount());
+            refund.setRefundFee(orderDetail.getRefundFee());
+            refund.setRefundAmount(orderDetail.getRefundAmount());
+            refund.setReason(refundDTO.getReason());
+            refund.setRemark(refundDTO.getRemark());
+            refund.setStatus(RefundConstant.REFUND_STATUS_PROCESSING);
+            refund.setCreatedAt(LocalDateTime.now());
+            save(refund);
+            // 发送MQ消息进行异步处理
             Map<String, Object> map = new HashMap<>();
             map.put("orderId", order.getId());
             map.put("userId", order.getUserId());
             map.put("orderNo", order.getOrderNo());
-            map.put("totalAmount", orderDetail.getTotalAmount());
-            map.put("refundFee", orderDetail.getRefundFee());
-            map.put("refundAmount", orderDetail.getRefundAmount());
-            map.put("reason", refundDTO.getReason());
-            if (refundDTO.getRemark() != null) {
-                map.put("remark", refundDTO.getRemark());
-            }
-            map.put("status", 0);
-            map.put("createdAt", LocalDateTime.now());
+            map.put("refundId", refund.getId());
+            // 补充库存返还所需字段
+            map.put("trainId", order.getTrainId());
+            map.put("trainNo", order.getTrainNo());
+            map.put("trainDate", order.getTrainDate().toString());
+            map.put("seatType", order.getSeatType());
+            map.put("seatCount", order.getSeatCount());
             rabbitTemplate.convertAndSend(RefundConstant.REFUND_QUEUE, map);
             return Result.ok();
         } catch (InterruptedException e) {
@@ -120,4 +129,5 @@ public class RefundServiceImpl extends ServiceImpl<RefundMapper, Refund> impleme
 
         return Result.ok(refundVO);
     }
+
 }

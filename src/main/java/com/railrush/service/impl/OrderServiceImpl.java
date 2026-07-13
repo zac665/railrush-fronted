@@ -190,7 +190,9 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                 + orderSubmitDTO.getSeatType();
         // 初始化 Redis 库存
         if (stringRedisTemplate.opsForValue().get(stockKey) == null) {
-            stringRedisTemplate.opsForValue().set(stockKey, String.valueOf(ticket.getStock()));
+            stringRedisTemplate.opsForValue().set(stockKey, ticket.getStock().toString(),
+                    RedisKeyConstant.LIST_CACHE_EXPIRE_TIME
+                            + ThreadLocalRandom.current().nextInt(60*2), TimeUnit.SECONDS);
         }
         // Lua 脚本原子扣减库存
         Long deductResult = stringRedisTemplate.execute(
@@ -331,7 +333,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         String cachedJson = stringRedisTemplate.opsForValue().get(listCacheKey);
         if (cachedJson != null) {
             if (cachedJson.isEmpty()) {
-                return Result.fail("没有订单");
+                return Result.ok(new PageResult<>(0L, Collections.emptyList()));
             }
             try {
                 PageResult<?> pageResult = objectMapper.readValue(cachedJson, PageResult.class);
@@ -350,7 +352,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             // 缓存空结果防穿透
             int emptyTtl = 60 + ThreadLocalRandom.current().nextInt(60);
             stringRedisTemplate.opsForValue().set(listCacheKey, "", emptyTtl, TimeUnit.SECONDS);
-            return Result.fail("没有订单");
+            return Result.ok(new PageResult<>(0L, Collections.emptyList()));
         }
         //封装VO
         List<OrderVO> orderVOS = orderPage.getRecords()
@@ -477,6 +479,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             updateById(order);
             evictOrderListCache(order.getUserId());// 清除列表缓存
             evictOrderDetailCache(orderNo);// 清除详情缓存
+            stringRedisTemplate.delete(RedisKeyConstant.SUCCESS_TIME_PREFIX + orderNo);// 删除抢票成功时间
 
             // 1. 数据库库存返还：sold = sold - seatCount
             boolean updated = trainStockService.update(
@@ -489,6 +492,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             if (!updated) {
                 log.error("订单{}数据库库存返还失败", order.getOrderNo());
             }
+            evictTrainSearchCache(order.getTrainDate());
 
             // 2. Redis 库存返还：stockKey 增加 seatCount
             String stockKey = RedisKeyConstant.STOCK_KEY_PREFIX
@@ -530,6 +534,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         boolean locked = false;
         boolean walletLocked = false;
         try {
+            //最多3s获取锁，10s自动释放
             locked = lock.tryLock(3, 10, TimeUnit.SECONDS);
             if(!locked){
                 return Result.fail("订单正在处理中，请稍后重试");
@@ -572,6 +577,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             updateById(order);
             evictOrderListCache(userId);// 清除列表缓存
             evictOrderDetailCache(orderNo);// 清除详情缓存
+            evictAuthCache(userId);// 总消费和出行次数变化
 
             // 保存钱包记录
             WalletRecord walletRecord = new WalletRecord();
@@ -674,7 +680,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     /**
      * 清除用户的订单列表分页缓存（SCAN 匹配所有分页 key 后批量删除）
      */
-    private void evictOrderListCache(Long userId) {
+    public void evictOrderListCache(Long userId) {
         Set<String> keys = stringRedisTemplate.keys(RedisKeyConstant.ORDER_LIST_CACHE_PREFIX + userId + ":*");
         if (keys != null && !keys.isEmpty()) {
             stringRedisTemplate.delete(keys);
@@ -683,7 +689,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     /**
      * 清除订单详情缓存
      */
-    private void evictOrderDetailCache(String orderNo) {
+    public void evictOrderDetailCache(String orderNo) {
         stringRedisTemplate.delete(RedisKeyConstant.ORDER_DETAIL_CACHE_PREFIX + orderNo);
     }
 
@@ -692,6 +698,27 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
      */
     private void evictWalletCache(Long userId) {
         stringRedisTemplate.delete(RedisKeyConstant.WALLET_CACHE_PREFIX + userId);
+    }
+
+    /**
+     * 清除用户认证缓存
+     */
+    private void evictAuthCache(Long userId) {
+        stringRedisTemplate.delete(RedisKeyConstant.AUTH_CACHE_KEY + userId);
+    }
+
+    /**
+     * 清除列车搜索缓存
+     */
+    public void evictTrainSearchCache(LocalDate trainDate) {
+        if (trainDate == null) {
+            return;
+        }
+        String pattern = RedisKeyConstant.TRAIN_LIST_CACHE_KEY + "*:" + trainDate;
+        Set<String> keys = stringRedisTemplate.keys(pattern);
+        if (keys != null && !keys.isEmpty()) {
+            stringRedisTemplate.delete(keys);
+        }
     }
 
     /**
@@ -721,6 +748,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         updateById(order);//数据库更新订单信息
         evictOrderListCache(order.getUserId());// 清除列表缓存
         evictOrderDetailCache(orderNo);// 清除详情缓存
+        evictAuthCache(order.getUserId());
 
         // 更新列车余票
         boolean updated = trainStockService.update(
@@ -734,6 +762,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             log.error("订单{}数据库库存扣减失败", orderNo);
             return;
         }
+        evictTrainSearchCache(order.getTrainDate());// 清除列车搜索缓存
 
         // 将抢票成功时间暂存到 Redis（TTL 15分钟）
         stringRedisTemplate.opsForValue().set(
@@ -764,6 +793,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         updateById(order);//数据库更新订单信息
         evictOrderListCache(order.getUserId());// 清除列表缓存
         evictOrderDetailCache(orderNo);// 清除详情缓存
+        evictAuthCache(order.getUserId());
 
         stringRedisTemplate.execute(
                 dequeueOrderScript,

@@ -26,6 +26,10 @@ public class AuthController {
         return authService.login(authDTO);
     }
 
+    @PostMapping("/register")
+    public Result register(@RequestBody AuthDTO authDTO){
+        return authService.register(authDTO);
+    }
     /**
      * 获取用户信息
      * @return
@@ -45,9 +49,22 @@ public class AuthController {
         return authService.changePassword(passwordDTO);
     }
 
-
+    /**
+     * 修改用户信息
+     * @param authDTO
+     * @return
+     */
     @PutMapping("/profile")
     public Result updateAuth(@RequestBody AuthDTO authDTO){
         return authService.updateAuth(authDTO);
+    }
+
+    /**
+     * 发送验证码
+     * @return
+     */
+    @PostMapping("/verifyCode/{phone}")
+    public Result sendVerifyCode(@PathVariable String phone){
+        return authService.sendVerifyCode(phone);
     }
 }

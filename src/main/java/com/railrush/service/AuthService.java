@@ -14,4 +14,8 @@ public interface AuthService extends IService<User> {
     Result changePassword(PasswordDTO passwordDTO);
 
     Result updateAuth(AuthDTO authDTO);
+
+    Result register(AuthDTO authDTO);
+
+    Result sendVerifyCode(String phone);
 }

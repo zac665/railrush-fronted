@@ -14,4 +14,5 @@ public class AuthDTO implements Serializable {
     private String code;
     private String nickname;
     private String email;
+    private String verifyCode;
 }

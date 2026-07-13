@@ -13,4 +13,6 @@ public interface WalletService extends IService<Wallet> {
     Result recharge(BigDecimal amount);
 
     Result getWalletRecords(WalletRecordDTO walletRecordDTO);
+
+    Result registerWallet();
 }

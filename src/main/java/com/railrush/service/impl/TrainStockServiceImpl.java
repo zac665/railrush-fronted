@@ -150,7 +150,11 @@ public class TrainStockServiceImpl extends ServiceImpl<TrainStockMapper, TrainSt
             }
             return Result.fail("用户无权限");
         }
-        removeById(id);
+        TrainStock trainStock = getById(id);
+        if (trainStock != null) {
+            removeById(id);
+            evictTrainsCache(trainStock.getTrainDate());
+        }
         return Result.ok("删除成功");
     }
 

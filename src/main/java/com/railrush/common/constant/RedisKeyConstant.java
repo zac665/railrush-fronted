@@ -5,7 +5,7 @@ public class RedisKeyConstant {
     public static final String ORDER_SEQ_PREFIX = "railrush:order:seq:";
     //submitToken在Redis key前缀
     public static final String TOKEN_PREFIX = "railrush:submit:token:";
-    // Redis库存key前缀: railrush:stock:{trainId}:{date}:{seatType}
+    // Redis库存key前缀: railrush:stock:{trainNo}:{date}:{seatType}
     public static final String STOCK_KEY_PREFIX = "railrush:stock:";
     // Redis排队队列key前缀 (ZSET): railrush:queue:{trainId}:{date}:{seatType}
     public static final String QUEUE_KEY_PREFIX = "railrush:queue:";
@@ -43,4 +43,6 @@ public class RedisKeyConstant {
     public static final int NULL_VALUE_CACHE_EXPIRE_TIME = 60 * 2; // 2 minutes
     //车站缓存过期时间
     public static final int STATION_CACHE_EXPIRE_TIME = 60 * 30; // 30 minutes
+    //用户注册验证码缓存key前缀
+    public static final String VERIFY_CODE_KEY = "railrush:auth:register:verifycode:";
 }

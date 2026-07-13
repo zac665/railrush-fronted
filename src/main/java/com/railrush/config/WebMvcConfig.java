@@ -20,7 +20,7 @@ public class WebMvcConfig implements WebMvcConfigurer {
     public void addInterceptors(InterceptorRegistry registry) {
         log.info("JwtInterceptor 注册");
         registry.addInterceptor(jwtInterceptor)
-                .excludePathPatterns("/auth/login","/stations","/tickets/search","/error")
+                .excludePathPatterns("/auth/login","/auth/register","/auth/verifyCode/**","/stations","/tickets/search","/error")
                 .addPathPatterns("/**");
     }
 }

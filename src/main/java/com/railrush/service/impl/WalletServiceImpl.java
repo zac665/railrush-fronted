@@ -62,10 +62,11 @@ public class WalletServiceImpl extends ServiceImpl<WalletMapper, Wallet> impleme
         }
         Wallet wallet = query().eq(userId != null, "user_id", userId).one();
         if(wallet ==null){
-            return Result.fail("钱包未注册");
+            return Result.fail("钱包未注册，请先注册");
         }
         WalletVO walletVO =new WalletVO();
         walletVO.setBalance(wallet.getBalance());
+        walletVO.setUpdatedAt(wallet.getUpdatedAt());
         try {
             String cacheValue = objectMapper.writeValueAsString(walletVO);
             int ttl=RedisKeyConstant.LIST_CACHE_EXPIRE_TIME
@@ -141,5 +142,18 @@ public class WalletServiceImpl extends ServiceImpl<WalletMapper, Wallet> impleme
                 .page(page);
 
         return Result.ok(PageDTO.of(walletRecordPage, WalletRecordDTO.class));
+    }
+
+    @Override
+    public Result registerWallet() {
+        if(UserContext.getUserId() == null){
+            return Result.fail("用户未登录");
+        }
+        Wallet wallet = new Wallet();
+        wallet.setUserId(UserContext.getUserId());
+        wallet.setBalance(BigDecimal.ZERO);
+        wallet.setUpdatedAt(LocalDateTime.now());
+        save(wallet);
+        return Result.ok("钱包注册成功");
     }
 }

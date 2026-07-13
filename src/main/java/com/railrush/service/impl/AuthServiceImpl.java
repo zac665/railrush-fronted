@@ -1,5 +1,6 @@
 package com.railrush.service.impl;
 
+import cn.hutool.crypto.digest.BCrypt;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
@@ -26,6 +27,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -40,7 +42,7 @@ public class AuthServiceImpl extends ServiceImpl<AuthMapper, User> implements Au
     @Autowired
     private StringRedisTemplate stringRedisTemplate;
 
-    private JwtUtil jwtUtil;
+    private final JwtUtil jwtUtil;
     private final ObjectMapper objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());
 
     public AuthServiceImpl(JwtUtil jwtUtil){
@@ -64,7 +66,10 @@ public class AuthServiceImpl extends ServiceImpl<AuthMapper, User> implements Au
         String authCode=auth.getPassword();
         String authPhone=auth.getPhone();
         String authRole=auth.getRole();
-        if (!authCode.equals(code)) {
+        if(authCode.length() < 6){
+            return Result.fail("密码长度不能少于6位");
+        }
+        if (!BCrypt.checkpw(code, authCode)) {
             log.info("密码错误");
             return Result.fail("密码错误");
         }
@@ -150,8 +155,80 @@ public class AuthServiceImpl extends ServiceImpl<AuthMapper, User> implements Au
             return Result.fail("邮箱格式无效");
         }
         BeanUtils.copyProperties(authDTO, user);
+        user.setUpdatedAt(LocalDateTime.now());
         updateById(user);
+        stringRedisTemplate.delete(RedisKeyConstant.AUTH_CACHE_KEY + userId);
         return Result.ok("更新成功");
+    }
+
+    @Override
+    public Result register(AuthDTO authDTO) {
+        if(authDTO == null){
+            return Result.fail("参数不能为空");
+        }
+        String nickname = authDTO.getNickname();
+        if(nickname==null || nickname.isEmpty()){
+            return Result.fail("昵称不能为空");
+        }
+        String phone = authDTO.getPhone();
+        if(phone==null || phone.isEmpty()){
+            return Result.fail("手机号不能为空");
+        }
+        if(RegexUtils.isPhoneInvalid(phone)){
+            return Result.fail("手机号格式无效");
+        }
+        if(query().eq("phone", phone).one() != null){
+            throw new RuntimeException("手机号已存在");
+        }
+        String code= authDTO.getCode();
+        if(code==null || code.isEmpty()){
+            return Result.fail("密码不能为空");
+        }
+        if(code.length() < 6){
+            return Result.fail("密码长度不能少于6位");
+        }
+        String email = authDTO.getEmail();
+        if(RegexUtils.isEmailInvalid(email) && email != null && !email.isEmpty()){
+            return Result.fail("邮箱格式无效");
+        }
+        String verifyCode=authDTO.getVerifyCode();
+        String cacheVerifyCode = stringRedisTemplate.opsForValue().get(RedisKeyConstant.VERIFY_CODE_KEY + phone);
+        if(cacheVerifyCode == null){
+            return Result.fail("验证码已过期");
+        }
+        if (!cacheVerifyCode.equals(verifyCode)) {
+            return Result.fail("验证码错误");
+        }
+        User auth = new User();
+        auth.setNickname(nickname);
+        auth.setPhone(phone);
+        auth.setPassword(BCrypt.hashpw(code));
+        auth.setEmail(email);
+        auth.setRole("user");
+        auth.setCreatedAt(LocalDateTime.now());
+        auth.setUpdatedAt(LocalDateTime.now());
+        save(auth);
+        return Result.ok("注册成功");
+    }
+
+    /**
+     * 发送验证码
+     */
+    @Override
+    public Result sendVerifyCode(String phone) {
+        if(phone == null || phone.isEmpty()){
+            return Result.fail("手机号不能为");
+        }
+        if(RegexUtils.isPhoneInvalid(phone)){
+            return Result.fail("手机号格式无效");
+        }
+        if(query().eq("phone", phone).one() != null){
+            throw new RuntimeException("手机号已存在");
+        }
+        String verifyCode = String.format("%04d", ThreadLocalRandom.current().nextInt(1000, 10000));
+        stringRedisTemplate.opsForValue().set(RedisKeyConstant.VERIFY_CODE_KEY + phone, verifyCode, 60, TimeUnit.SECONDS);
+        log.info("验证码已发送，手机号：{}，验证码：{}", phone, verifyCode);
+        return Result.ok("验证码已发送");
     }
 
     @Override
@@ -167,11 +244,12 @@ public class AuthServiceImpl extends ServiceImpl<AuthMapper, User> implements Au
         if (user == null) {
             return Result.fail("用户不存在");
         }
-        if (!user.getPassword().equals(passwordDTO.getOldPwd())) {
+        if (!BCrypt.checkpw(passwordDTO.getOldPwd(), user.getPassword())) {
             return Result.fail("当前密码错误");
         }
-        user.setPassword(passwordDTO.getNewPwd());
+        user.setPassword(BCrypt.hashpw(passwordDTO.getNewPwd()));
         updateById(user);
+        stringRedisTemplate.delete(RedisKeyConstant.AUTH_CACHE_KEY + userId);
         return Result.ok("密码修改成功");
     }
 }

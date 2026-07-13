@@ -31,10 +31,6 @@ public class OrderConstant {
     public static final String ORDER_STATUS_CANCEL_DESC = "已取消";
     // RabbitMQ 队列名
     public static final String ORDER_QUEUE = "railrush.order.queue";
-    // RabbitMQ 交换机名
-    public static final String ORDER_EXCHANGE = "railrush.order.exchange";
-    // RabbitMQ 路由键名
-    public static final String ORDER_ROUTING_KEY = "order.create";
     //BigDecimal最大值
     public static final BigDecimal BIGDECIMAL_MAX = BigDecimal.valueOf(999999999999.99);
 }
