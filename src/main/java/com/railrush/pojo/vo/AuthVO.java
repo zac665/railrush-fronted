@@ -10,7 +10,8 @@ import java.io.Serializable;
 @AllArgsConstructor
 @NoArgsConstructor
 public class AuthVO implements Serializable {
-    private String token;
+    private String accessToken;
+    private String refreshToken;
     private String nickname;
     private String phone;
     private String email;

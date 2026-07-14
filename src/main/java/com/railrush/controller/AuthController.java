@@ -67,4 +67,21 @@ public class AuthController {
     public Result sendVerifyCode(@PathVariable String phone){
         return authService.sendVerifyCode(phone);
     }
+    /**
+     * 刷新accessToken
+     * @param refreshToken
+     * @return
+     */
+    @PostMapping("refresh")
+    public Result refresh(@RequestParam String refreshToken){
+        return authService.refresh(refreshToken);
+    }
+    /**
+     * 登出
+     * @return
+     */
+    @PostMapping("/logout")
+    public Result logout(){
+        return authService.logout();
+    }
 }

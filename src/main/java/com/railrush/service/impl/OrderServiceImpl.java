@@ -12,7 +12,6 @@ import com.railrush.common.result.PageResult;
 import com.railrush.common.result.Result;
 import com.railrush.common.util.UserContext;
 import com.railrush.mapper.OrderMapper;
-import com.railrush.mapper.OrderTicketMapper;
 import com.railrush.pojo.dto.*;
 import com.railrush.pojo.entity.*;
 import com.railrush.pojo.vo.*;
@@ -188,11 +187,10 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                 + t.getTrainNo() + ":"
                 + orderSubmitDTO.getTrainDate() + ":"
                 + orderSubmitDTO.getSeatType();
-        // 初始化 Redis 库存
+        // 初始化 Redis 库存（TTL 30分钟，过期后从 DB 重建）
         if (stringRedisTemplate.opsForValue().get(stockKey) == null) {
             stringRedisTemplate.opsForValue().set(stockKey, ticket.getStock().toString(),
-                    RedisKeyConstant.LIST_CACHE_EXPIRE_TIME
-                            + ThreadLocalRandom.current().nextInt(60*2), TimeUnit.SECONDS);
+                    30, TimeUnit.MINUTES);
         }
         // Lua 脚本原子扣减库存
         Long deductResult = stringRedisTemplate.execute(

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.railrush.mapper.TrainStockMapper">
+
+    <insert id="insertUpdate" parameterType="com.railrush.pojo.entity.TrainStock">
+        INSERT IGNORE INTO train_stock (train_id, train_date, seat_type, price, total, sold)
+        VALUES (#{trainId}, #{trainDate}, #{seatType}, #{price}, #{total}, #{sold})
+    </insert>
+
+</mapper>

@@ -76,8 +76,13 @@ public class AuthServiceImpl extends ServiceImpl<AuthMapper, User> implements Au
         AuthVO authVO = new AuthVO();
         BeanUtils.copyProperties(auth, authVO);
         //生成token
-        String token= jwtUtil.generateToken(auth.getId(), authPhone, authRole);
-        authVO.setToken(token);
+        String accessToken = jwtUtil.generateAccessToken(auth.getId(), authPhone, authRole);
+        String refreshToken= jwtUtil.generateRefreshToken(auth.getId());
+        authVO.setAccessToken(accessToken);
+        authVO.setRefreshToken(refreshToken);
+        String refreshKey=RedisKeyConstant.REFRESH_TOKEN_KEY + auth.getId();
+        stringRedisTemplate.opsForValue().set(refreshKey,refreshToken,
+                jwtUtil.getAccessExpiration()*2, TimeUnit.MILLISECONDS);
         return Result.ok(authVO);
     }
 
@@ -231,6 +236,59 @@ public class AuthServiceImpl extends ServiceImpl<AuthMapper, User> implements Au
         return Result.ok("验证码已发送");
     }
 
+    /**
+     * 刷新token
+     */
+    @Override
+    public Result refresh(String refreshToken) {
+        if(refreshToken == null || refreshToken.isEmpty()){
+            return Result.fail("refreshToken不能为空");
+        }
+        if(!jwtUtil.validateToken(refreshToken)){
+            return Result.fail("refreshToken已过期,请重新登录");
+        }
+        String tokenType;
+        try{
+            tokenType= jwtUtil.getTokenType(refreshToken);
+        }catch (Exception e){
+            return Result.fail("refreshToken无效");
+        }
+        if(!"refresh".equals(tokenType)){
+            return Result.fail("Token类型错误");
+        }
+        Long userId = jwtUtil.getUserId(refreshToken);
+        String refreshKey=RedisKeyConstant.REFRESH_TOKEN_KEY + userId;
+        String tokenCache=stringRedisTemplate.opsForValue().get(refreshKey);
+        if(tokenCache == null||!tokenCache.equals(refreshToken)){
+            return Result.fail("refreshToken已过期,请重新登录");
+        }
+        User user=query().eq("id", userId).one();
+        if(user == null){
+            return Result.fail("用户不存在");
+        }
+        String newAccessToken= jwtUtil.generateAccessToken(user.getId(), user.getPhone(), user.getRole());
+        String newRefreshToken= jwtUtil.generateRefreshToken(user.getId());
+        stringRedisTemplate.opsForValue().set(refreshKey,newRefreshToken,
+                jwtUtil.getAccessExpiration()*2, TimeUnit.MILLISECONDS);
+        AuthVO authVO = new AuthVO();
+        authVO.setAccessToken(newAccessToken);
+        authVO.setRefreshToken(newRefreshToken);
+        authVO.setNickname(user.getNickname());
+        authVO.setPhone(user.getPhone());
+        authVO.setEmail(user.getEmail());
+        authVO.setRole(user.getRole());
+        return Result.ok(authVO);
+    }
+
+    @Override
+    public Result logout() {
+        Long userId=UserContext.getUserId();
+        if(userId != null){
+            stringRedisTemplate.delete(RedisKeyConstant.REFRESH_TOKEN_KEY + userId);
+        }
+        return Result.ok("退出成功");
+    }
+
     @Override
     public Result changePassword(PasswordDTO passwordDTO) {
         if (passwordDTO == null || passwordDTO.getOldPwd() == null || passwordDTO.getNewPwd() == null) {
@@ -250,6 +308,8 @@ public class AuthServiceImpl extends ServiceImpl<AuthMapper, User> implements Au
         user.setPassword(BCrypt.hashpw(passwordDTO.getNewPwd()));
         updateById(user);
         stringRedisTemplate.delete(RedisKeyConstant.AUTH_CACHE_KEY + userId);
+        // 清除 refreshToken，强制所有终端重新登录，防止旧令牌被盗后继续使用
+        stringRedisTemplate.delete(RedisKeyConstant.REFRESH_TOKEN_KEY + userId);
         return Result.ok("密码修改成功");
     }
 }

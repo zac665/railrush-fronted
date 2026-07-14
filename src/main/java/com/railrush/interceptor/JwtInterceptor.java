@@ -32,6 +32,12 @@ public class JwtInterceptor implements HandlerInterceptor {
             response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);//401
             return false;
         }
+        // 校验 token 类型：业务接口只允许 accessToken，拒绝 refreshToken
+        if (!"access".equals(jwtUtil.getTokenType(token))) {
+            log.warn("非法token类型: 请求{}使用了refreshToken", request.getRequestURI());
+            response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+            return false;
+        }
         //token合法，解析出用户id存入ThreadLocal
         UserContext.setUserId(jwtUtil.getUserId(token));
         return true;

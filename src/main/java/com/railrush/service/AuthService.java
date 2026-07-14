@@ -18,4 +18,8 @@ public interface AuthService extends IService<User> {
     Result register(AuthDTO authDTO);
 
     Result sendVerifyCode(String phone);
+
+    Result refresh(String refreshToken);
+
+    Result logout();
 }

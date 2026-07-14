@@ -16,8 +16,14 @@ public class JwtUtil {
     @Value("${jwt.secret}")
     private String secret;
 
-    @Value("${jwt.expiration}")
-    private long expiration;
+    @Value("${jwt.access-expiration}")
+    private long accessExpiration;
+
+    @Value("${jwt.refresh-expiration}")
+    private long refreshExpiration;
+
+    @Value("${jwt.refresh_threshold}")
+    private long refreshThreshold;
 
     //生成密钥
     private SecretKey getKey(){
@@ -25,17 +31,27 @@ public class JwtUtil {
     }
 
     //生成token
-    public String generateToken(Long userId,String phone,String role){
+    public String generateAccessToken(Long userId,String phone,String role){
         return Jwts.builder()
                 .subject(String.valueOf(userId))
                 .claim("role", role)
                 .claim("phone", phone)
+                .claim("type","access")
                 .issuedAt(new Date())
-                .expiration(new Date(System.currentTimeMillis() + expiration))
+                .expiration(new Date(System.currentTimeMillis() + accessExpiration))
                 .signWith(getKey())
                 .compact();//序列化为字符串
     }
 
+    public String generateRefreshToken(Long userId){
+        return Jwts.builder()
+                .subject(String.valueOf(userId))
+                .claim("type","refresh")
+                .issuedAt(new Date())
+                .expiration(new Date(System.currentTimeMillis() + refreshExpiration))
+                .signWith(getKey())
+                .compact();//序列化为字符串
+    }
     //解析token
     public Claims parseToken(String token){
         return Jwts.parser()
@@ -53,11 +69,34 @@ public class JwtUtil {
     public String getRole(String token){
         return parseToken(token).get("role", String.class);
     }
+    //从token中获取token类型
+    public String getTokenType(String token){
+        return parseToken(token).get("type", String.class);
+    }
+    //获取刷新令牌的阈值（毫秒）
+    public long getRefreshThreshold() {
+        return refreshThreshold;
+    }
+    //获取访问令牌的过期时间（毫秒）
+    public long getAccessExpiration() {
+        return accessExpiration;
+    }
     //校验 Token 是否有效
     public boolean validateToken(String token) {
         try {
             parseToken(token);
             return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+    public boolean isTokenExpiringSoon(String token) {
+        try {
+            Claims claims = parseToken(token);
+            // 获取 token 的过期时间
+            long remaining=claims.getExpiration().getTime()-System.currentTimeMillis();
+            // 判断 token 是否在刷新阈值内，即是否即将过期
+            return remaining >0&&remaining<refreshThreshold;
         } catch (Exception e) {
             return false;
         }
