@@ -172,6 +172,20 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             return Result.fail("车次不存在");
         }
 
+        // 检查用户是否已有该车次的活跃订单（防止反复进确认页重复提交）
+        long activeOrderCount = query()
+                .eq("user_id", userId)
+                .eq("train_id", t.getId())
+                .eq("train_date", orderSubmitDTO.getTrainDate())
+                .eq("seat_type", orderSubmitDTO.getSeatType())
+                .in("status", OrderConstant.ORDER_STATUS_WAITING,
+                        OrderConstant.ORDER_STATUS_SUCCESS,
+                        OrderConstant.ORDER_STATUS_PAID)
+                .count();
+        if (activeOrderCount > 0) {
+            return Result.fail("您已购买过该车次的车票，请勿重复购买");
+        }
+
         TrainStock ticket = trainStockService.query()
                 .eq("train_id", t.getId())
                 .eq("train_date", orderSubmitDTO.getTrainDate())
@@ -187,10 +201,10 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                 + t.getTrainNo() + ":"
                 + orderSubmitDTO.getTrainDate() + ":"
                 + orderSubmitDTO.getSeatType();
-        // 初始化 Redis 库存（TTL 30分钟，过期后从 DB 重建）
+        // 初始化 Redis 库存（过期后从 DB 重建）
         if (stringRedisTemplate.opsForValue().get(stockKey) == null) {
             stringRedisTemplate.opsForValue().set(stockKey, ticket.getStock().toString(),
-                    30, TimeUnit.MINUTES);
+                    RedisKeyConstant.STOCK_CACHE_EXPIRE_TIME, TimeUnit.MINUTES);
         }
         // Lua 脚本原子扣减库存
         Long deductResult = stringRedisTemplate.execute(
@@ -477,7 +491,8 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             updateById(order);
             evictOrderListCache(order.getUserId());// 清除列表缓存
             evictOrderDetailCache(orderNo);// 清除详情缓存
-            stringRedisTemplate.delete(RedisKeyConstant.SUCCESS_TIME_PREFIX + orderNo);// 删除抢票成功时间
+            // 删除抢票成功时间缓存
+            stringRedisTemplate.delete(RedisKeyConstant.SUCCESS_TIME_PREFIX + orderNo);
 
             // 1. 数据库库存返还：sold = sold - seatCount
             boolean updated = trainStockService.update(
@@ -500,14 +515,8 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             Long newStock = stringRedisTemplate.opsForValue().increment(stockKey, order.getSeatCount());
             log.info("订单{}取消，Redis库存返还{}张，当前库存: {}", order.getOrderNo(), order.getSeatCount(), newStock);
 
-            String successTimeKey = RedisKeyConstant.SUCCESS_TIME_PREFIX + order.getOrderNo();
-            Boolean deleted = stringRedisTemplate.delete(successTimeKey);
-            if (Boolean.TRUE.equals(deleted)) {
-                log.info("删除抢票成功时间{}", successTimeKey);
-            }
             return Result.ok("订单已取消");
         } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();// 恢复中断状态
             log.warn("取消订单获取锁被中断,orderNo={}", orderNo, e);
             return Result.fail("系统繁忙，请稍后重试");
         } finally {
@@ -538,10 +547,10 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                 return Result.fail("订单正在处理中，请稍后重试");
             }
             walletLocked=walletLock.tryLock(3, 10, TimeUnit.SECONDS);
-            Order order = query().eq("order_no", orderNo).one();
             if(!walletLocked){
                 return Result.fail("钱包正在处理中，请稍后重试");
             }
+            Order order = query().eq("order_no", orderNo).one();
 
             if (order == null) {
                 return Result.fail("订单不存在");
@@ -590,12 +599,9 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 
             return Result.ok("支付成功");
         } catch (Exception e) {
-            //不恢复中断状态，上层框架无法感知中断，可能导致线程无法正常关闭
-            Thread.currentThread().interrupt();
             log.warn("支付订单获取锁被中断,orderNo={}", orderNo, e);
             return Result.fail("系统繁忙，请稍后重试");
         } finally {
-            //防止锁超时自动释放后误删别人的锁
             if (locked && lock.isHeldByCurrentThread()) {//判断是否是当前线程持有锁
                 lock.unlock();
             }

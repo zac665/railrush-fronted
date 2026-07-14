@@ -135,7 +135,6 @@ public class RefundQueueListener {
                     .update();
             log.info("订单{}退款成功", orderNo);
         } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();// 恢复中断状态
             log.warn("退款处理中，获取锁被中断，订单{}", orderNo);
             refundService.update()
                     .eq("id", refundId)

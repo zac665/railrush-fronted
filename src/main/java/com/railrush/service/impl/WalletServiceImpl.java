@@ -119,7 +119,6 @@ public class WalletServiceImpl extends ServiceImpl<WalletMapper, Wallet> impleme
             walletRecordService.save(walletRecord);
             return Result.ok("充值成功,金额:"+amount+"元");
         } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
             log.warn("充值获取锁被中断,userId:{}",userId,e);
             return Result.fail("系统繁忙，请稍后重试");
         } finally {
@@ -166,14 +165,19 @@ public class WalletServiceImpl extends ServiceImpl<WalletMapper, Wallet> impleme
         if(UserContext.getUserId() == null){
             return Result.fail("用户未登录");
         }
-        removeById(query().eq("user_id", UserContext.getUserId()).one().getId());
-        evictWalletCache(UserContext.getUserId());
+        Wallet wallet = query().eq("user_id", UserContext.getUserId()).one();
+        if(wallet == null){
+            return Result.fail("钱包不存在");
+        }
         List<WalletRecord> walletRecords = walletRecordService.query()
-                .eq("user_id", UserContext.getUserId())
+                .eq("wallet_id", wallet.getId())
                 .list();
         if(!walletRecords.isEmpty()){
-            walletRecords.stream().map(WalletRecord::getWalletId).forEach(walletRecordService::removeById);
+            walletRecords.stream().map(WalletRecord::getId).forEach(walletRecordService::removeById);
         }
+        removeById(wallet.getId());
+        evictWalletCache(UserContext.getUserId());
+
         return Result.ok("钱包删除成功");
     }
 }

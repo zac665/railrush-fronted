@@ -100,7 +100,6 @@ public class RefundServiceImpl extends ServiceImpl<RefundMapper, Refund> impleme
             rabbitTemplate.convertAndSend(RefundConstant.REFUND_QUEUE, map);
             return Result.ok();
         } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
             log.warn("退票获取锁被中断, orderNo={}", orderNo, e);
             return Result.fail("系统繁忙，请稍后重试");
         } finally {

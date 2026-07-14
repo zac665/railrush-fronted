@@ -26,15 +26,15 @@ public class RedisKeyConstant {
     //缓存车次列表
     public static final String TRAIN_LIST_CACHE_KEY = "railrush:train:list:cache";
     //订单取消分布式锁
-    public static final String ORDER_CANCEL_LOCK = "railrush:order:cancel:lock";
+    public static final String ORDER_CANCEL_LOCK = "railrush:order:cancel:lock:";
     //订单支付分布式锁
-    public static final String ORDER_PAY_LOCK = "railrush:order:pay:lock";
+    public static final String ORDER_PAY_LOCK = "railrush:order:pay:lock:";
     //钱包支付分布式锁
-    public static final String WALLET_PAY_LOCK = "railrush:wallet:pay:lock";
+    public static final String WALLET_PAY_LOCK = "railrush:wallet:pay:lock:";
     //退款处理分布式锁
-    public static final String ORDER_REFUND_LOCK = "railrush:refund:lock";
+    public static final String ORDER_REFUND_LOCK = "railrush:refund:lock:";
     //钱包充值分布式锁
-    public static final String WALLET_RECHARGE_LOCK = "railrush:wallet:recharge:lock";
+    public static final String WALLET_RECHARGE_LOCK = "railrush:wallet:recharge:lock:";
     //乘客新增分布式锁
     public static final String PASSENGER_SAVE_LOCK = "railrush:passenger:save:lock";
     //库存初始化分布式锁
@@ -47,6 +47,8 @@ public class RedisKeyConstant {
     public static final int NULL_VALUE_CACHE_EXPIRE_TIME = 60 * 2; // 2 minutes
     //车站缓存过期时间
     public static final int STATION_CACHE_EXPIRE_TIME = 60 * 30; // 30 minutes
+    //库存缓存过期时间
+    public static final int STOCK_CACHE_EXPIRE_TIME = 60 * 30; // 30 minutes
     //用户注册验证码缓存key前缀
     public static final String VERIFY_CODE_KEY = "railrush:auth:register:verifycode:";
     //refreshToken缓存key前缀

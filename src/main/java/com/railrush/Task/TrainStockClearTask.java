@@ -75,7 +75,7 @@ public class TrainStockClearTask {
                 LocalDateTime startTime = LocalDateTime.of(stock.getTrainDate(), trainStartTime.toLocalTime());
                 long hoursBetween = ChronoUnit.HOURS.between(now, startTime);
                 log.debug("车次{} 日期{} 发车时间{} 距发车{}小时", train.getTrainNo(), stock.getTrainDate(), startTime, hoursBetween);
-                // 距发车不超过1小时（含已发车）
+                // 距发车不超过1小时
                 if (hoursBetween <= 1&& hoursBetween >= 0) {
                     // 将total设为sold，使stock=0（售罄）
                     trainStockMapper.update(null,
@@ -88,7 +88,8 @@ public class TrainStockClearTask {
                             + train.getTrainNo() + ":"
                             + stock.getTrainDate() + ":"
                             + stock.getSeatType();
-                    stringRedisTemplate.opsForValue().set(stockKey, "0");
+                    // 删除Redis库存缓存
+                    stringRedisTemplate.delete(stockKey);
                     // 删除排队队列缓存
                     String queueKey = RedisKeyConstant.QUEUE_KEY_PREFIX
                             + train.getTrainNo() + ":"

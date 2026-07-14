@@ -78,7 +78,6 @@ public class PassengerServiceImpl extends ServiceImpl<PassengerMapper, Passenger
             BeanUtils.copyProperties(passenger, passengerVO);
             return Result.ok(passengerVO);
         } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
             log.warn("新增乘客获取锁被中断,idCard={}", idCard,e);
             return Result.fail("操作正在处理中，请稍后再试");
         } finally {
