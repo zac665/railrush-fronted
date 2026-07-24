@@ -82,7 +82,7 @@ public class AuthServiceImpl extends ServiceImpl<AuthMapper, User> implements Au
         authVO.setRefreshToken(refreshToken);
         String refreshKey=RedisKeyConstant.REFRESH_TOKEN_KEY + auth.getId();
         stringRedisTemplate.opsForValue().set(refreshKey,refreshToken,
-                jwtUtil.getAccessExpiration()*2, TimeUnit.MILLISECONDS);
+                jwtUtil.getRefreshExpiration(), TimeUnit.MILLISECONDS);
         return Result.ok(authVO);
     }
 

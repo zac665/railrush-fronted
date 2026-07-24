@@ -73,13 +73,17 @@ public class JwtUtil {
     public String getTokenType(String token){
         return parseToken(token).get("type", String.class);
     }
-    //获取刷新令牌的阈值（毫秒）
-    public long getRefreshThreshold() {
-        return refreshThreshold;
-    }
     //获取访问令牌的过期时间（毫秒）
     public long getAccessExpiration() {
         return accessExpiration;
+    }
+    //获取刷新令牌的阈值（毫秒）
+    public long getRefreshExpiration() {
+        return refreshExpiration;
+    }
+    //获取刷新令牌的过期时间（毫秒）
+    public long getRefreshThreshold() {
+        return refreshExpiration;
     }
     //校验 Token 是否有效
     public boolean validateToken(String token) {
