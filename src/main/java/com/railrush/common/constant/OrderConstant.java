@@ -33,4 +33,8 @@ public class OrderConstant {
     public static final String ORDER_QUEUE = "railrush.order.queue";
     //BigDecimal最大值
     public static final BigDecimal BIGDECIMAL_MAX = BigDecimal.valueOf(999999999999.99);
+    //订单死信交换机
+    public static final String ORDER_DLX="railrush.order.dix";
+    //订单死信队列
+    public static final String ORDER_DLQ="railrush.order.dlq";
 }

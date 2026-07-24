@@ -92,7 +92,7 @@ public class WalletServiceImpl extends ServiceImpl<WalletMapper, Wallet> impleme
             return Result.fail("充值金额不能超过10000元");
         }
         //分布式锁
-        RLock lock=redissonClient.getLock(RedisKeyConstant.WALLET_RECHARGE_LOCK+userId);
+        RLock lock=redissonClient.getLock(RedisKeyConstant.WALLET_LOCK+userId);
         boolean locked=false;
         try {
             locked=lock.tryLock(3,10, TimeUnit.SECONDS);

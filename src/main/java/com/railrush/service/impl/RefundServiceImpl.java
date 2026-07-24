@@ -1,19 +1,23 @@
 package com.railrush.service.impl;
 
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.railrush.common.constant.OrderConstant;
 import com.railrush.common.constant.RedisKeyConstant;
 import com.railrush.common.constant.RefundConstant;
+import com.railrush.common.constant.WalletConstant;
 import com.railrush.common.result.Result;
 import com.railrush.common.util.UserContext;
 import com.railrush.mapper.OrderMapper;
 import com.railrush.mapper.RefundMapper;
 import com.railrush.pojo.dto.RefundDTO;
-import com.railrush.pojo.entity.Order;
-import com.railrush.pojo.entity.Refund;
+import com.railrush.pojo.entity.*;
 import com.railrush.pojo.vo.OrderDetail;
 import com.railrush.pojo.vo.RefundVO;
 import com.railrush.service.RefundService;
+import com.railrush.service.TrainStockService;
+import com.railrush.service.WalletRecordService;
+import com.railrush.service.WalletService;
 import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
@@ -21,7 +25,9 @@ import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.Map;
@@ -39,6 +45,12 @@ public class RefundServiceImpl extends ServiceImpl<RefundMapper, Refund> impleme
     private RabbitTemplate rabbitTemplate;
     @Autowired
     private RedissonClient redissonClient;
+    @Autowired
+    private WalletService walletService;
+    @Autowired
+    private WalletRecordService walletRecordService;
+    @Autowired
+    private TrainStockService trainStockService;
 
     @Override
     public Result refund(String orderNo, RefundDTO refundDTO) {
@@ -127,6 +139,62 @@ public class RefundServiceImpl extends ServiceImpl<RefundMapper, Refund> impleme
         refundVO.setStartTime(order.getStartTime());
 
         return Result.ok(refundVO);
+    }
+
+    /**
+     * 处理退票事务
+     * @param refund     退票记录
+     * @param trainId    车次ID
+     * @param trainDate  车次日期
+     * @param seatType   座席类型
+     * @param seatCount  座席数量
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void processRefundTransaction(Refund refund, Long trainId, LocalDate trainDate, String seatType, int seatCount) {
+        //CAS:原子地将processing->success，影响0行说明已处理(幂等)
+        boolean casSuccess = update()
+                .eq("id", refund.getId())
+                .eq("status", RefundConstant.REFUND_STATUS_PROCESSING)
+                .set("status", RefundConstant.REFUND_STATUS_SUCCESS)
+                .update();
+        if(!casSuccess){
+            log.warn("退票处理重复,跳过,orderNo={}", refund.getOrderNo());
+            return;
+        }
+
+        //更新订单为已退票
+        orderServiceImpl.update()
+                .eq("order_no", refund.getOrderNo())
+                .set("status", OrderConstant.ORDER_STATUS_REFUND)
+                .update();
+
+        //钱包加钱+写流水
+        Long userId=refund.getUserId();
+        Wallet wallet=walletService.query().eq("user_id", userId).one();
+        if(wallet!=null){
+            wallet.setBalance(wallet.getBalance().add(refund.getRefundAmount()));
+            walletService.updateById(wallet);
+
+            WalletRecord walletRecord = new WalletRecord();
+            walletRecord.setUserId(userId);
+            walletRecord.setWalletId(wallet.getId());
+            walletRecord.setAmount(refund.getRefundAmount());
+            walletRecord.setType(WalletConstant.WALLET_RECORD_REFUND);
+            walletRecord.setOrderId(refund.getOrderId());
+            walletRecord.setRemark("退票退款:" + refund.getOrderNo());
+            walletRecord.setCreatedAt(LocalDateTime.now());
+            walletRecordService.save(walletRecord);
+        }
+
+        //数据库库存返还
+        trainStockService.update(
+                new LambdaUpdateWrapper<TrainStock>()
+                        .eq(TrainStock::getTrainId, trainId)
+                        .eq(TrainStock::getTrainDate,trainDate)
+                        .eq(TrainStock::getSeatType, seatType)
+                        .setSql("sold=sold-" + seatCount)//原子地减少库存
+        );
     }
 
 }

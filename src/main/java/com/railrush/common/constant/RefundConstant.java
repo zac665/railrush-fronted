@@ -15,4 +15,8 @@ public class RefundConstant {
     public static final int REFUND_STATUS_SUCCESS = 1;
     // 退票状态：失败
     public static final int REFUND_STATUS_FAILED = 2;
+    //死信交换机
+    public static final String REFUND_DLX = "railrush.refund.dlx";
+    //死信队列
+    public static final String REFUND_DLQ = "railrush.refund.dlq";
 }

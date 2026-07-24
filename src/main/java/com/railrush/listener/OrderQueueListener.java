@@ -42,8 +42,10 @@ public class OrderQueueListener {
             }
             // Redis 库存已在 submit() 同步扣减，此处直接处理订单成功
             orderService.processOrderSuccess(orderId, orderNo, queueKey);
-        } catch (Exception e) {
-            log.error("处理订单消息异常: {}", e.getMessage(), e);
+        } catch (InterruptedException e) {
+            log.warn("订单{}获取锁被中断", orderNo, e);
+            Thread.currentThread().interrupt();
+            throw new RuntimeException("订单处理被中断: " + orderNo, e);
         } finally {
             if (locked && lock.isHeldByCurrentThread()) {
                 lock.unlock();

@@ -20,13 +20,13 @@ spring:
     virtual-host: /
     listener:
       simple:
-        prefetch: 1
         retry:
           enabled: true
           max-attempts: 3
           initial-interval: 1000
           multiplier: 2.0
           max-interval: 5000
+        default-requeue-rejected: false
 
 redisson:
   single-server-config:

@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.OrderItem;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.railrush.common.constant.OrderConstant;
 import com.railrush.common.constant.RedisKeyConstant;
 import com.railrush.common.constant.RefundConstant;
@@ -25,12 +26,14 @@ import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -201,10 +204,11 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                 + t.getTrainNo() + ":"
                 + orderSubmitDTO.getTrainDate() + ":"
                 + orderSubmitDTO.getSeatType();
-        // 初始化 Redis 库存（过期后从 DB 重建）
+        // 初始化 Redis 库存（不存在时从 DB 重建，扣除在途订单预留量，不设 TTL）
         if (stringRedisTemplate.opsForValue().get(stockKey) == null) {
-            stringRedisTemplate.opsForValue().set(stockKey, ticket.getStock().toString(),
-                    RedisKeyConstant.STOCK_CACHE_EXPIRE_TIME, TimeUnit.MINUTES);
+            int waitingSeats = getWaitingSeatCount(t.getTrainNo(), orderSubmitDTO.getTrainDate(), orderSubmitDTO.getSeatType());
+            int availableStock = Math.max(ticket.getStock() - waitingSeats, 0);
+            stringRedisTemplate.opsForValue().set(stockKey, String.valueOf(availableStock));
         }
         // Lua 脚本原子扣减库存
         Long deductResult = stringRedisTemplate.execute(
@@ -274,6 +278,10 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             OrderSubmitVO orderSubmitVO = new OrderSubmitVO(order.getId(), orderNo);
             //返回订单提交信息
             return Result.ok(orderSubmitVO);
+        } catch (DuplicateKeyException e) {
+            stringRedisTemplate.opsForValue().increment(stockKey, seatCount);
+            log.warn("用户{}重复下单被拦截，车次{}，库存已回补", userId, orderSubmitDTO.getTrainNo());
+            return Result.fail("您已购买过该车次的车票，请勿重复购买");
         } catch (Exception e) {
             // 数据库写入失败，回补 Redis 库存
             stringRedisTemplate.opsForValue().increment(stockKey, seatCount);
@@ -348,7 +356,9 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                 return Result.ok(new PageResult<>(0L, Collections.emptyList()));
             }
             try {
-                PageResult<?> pageResult = objectMapper.readValue(cachedJson, PageResult.class);
+                PageResult<?> pageResult = objectMapper.readValue(cachedJson,
+                        new TypeReference<PageResult<OrderVO>>() {
+                        });
                 return Result.ok(pageResult);
             } catch (Exception e) {
                 log.warn("订单列表缓存反序列化失败, key={}", listCacheKey, e);
@@ -432,30 +442,22 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         orderDetail.setStartTime(order.getStartTime().toString());
         orderDetail.setArriveTime(order.getArriveTime().toString());
         orderDetail.setSeatType(order.getSeatType());
-        OrderTicket firstTicket = orderTicketService.query()
+
+        List<OrderTicket> tickets = orderTicketService.query()
                 .eq("order_no", orderNo)
-                .last("limit 1")
-                .one();
-        orderDetail.setSeatNo(firstTicket != null ? firstTicket.getSeatNo() : null);
+                .list();
+
+        orderDetail.setSeatNo(!tickets.isEmpty() ? tickets.get(0).getSeatNo() : null);
         orderDetail.setPayTime(order.getPayTime() != null ?
                 order.getPayTime().format(DateTimeFormatter
                         .ofPattern("yyyy-MM-dd HH:mm:ss")) : null);
-        orderDetail.setPassengerVOSs(orderTicketService.query()
-                .eq("order_no", orderNo)
-                .list()
-                .stream()
-                .map(p -> {
+        orderDetail.setPassengerVOSs(tickets.stream()
+                .map(t -> {
                     PassengerVO passengerVO = new PassengerVO();
-                    passengerVO.setName(p.getPassengerName());
-                    passengerVO.setIdCard(p.getIdCard());
-                    OrderTicket ticket = orderTicketService.query()
-                            .eq("order_no", orderNo)
-                            .eq("passenger_id", p.getPassengerId())
-                            .one();
-                    if (ticket != null) {
-                        passengerVO.setSeatNo(ticket.getSeatNo());
-                        passengerVO.setTicketPrice(ticket.getTicketPrice());
-                    }
+                    passengerVO.setName(t.getPassengerName());
+                    passengerVO.setIdCard(t.getIdCard());
+                    passengerVO.setSeatNo(t.getSeatNo());
+                    passengerVO.setTicketPrice(t.getTicketPrice());
                     return passengerVO;
                 })
                 .collect(Collectors.toList()));
@@ -530,6 +532,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
      * 支付订单
      */
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public Result payOrder(String orderNo, PayOrderDTO payOrderDTO) {
         Long userId = UserContext.getUserId();
         if (userId == null) {
@@ -537,21 +540,21 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         }
         RLock lock = redissonClient.getLock(RedisKeyConstant.ORDER_PAY_LOCK + orderNo);
         //ORDER_PAY_LOCK 锁的是 orderNo，不是 userId。同一用户可以同时支付不同的订单。
-        RLock walletLock = redissonClient.getLock(RedisKeyConstant.WALLET_PAY_LOCK + userId);
+        RLock walletLock = redissonClient.getLock(RedisKeyConstant.WALLET_LOCK + userId);
         boolean locked = false;
         boolean walletLocked = false;
         try {
             //最多3s获取锁，10s自动释放
             locked = lock.tryLock(3, 10, TimeUnit.SECONDS);
-            if(!locked){
+            if (!locked) {
                 return Result.fail("订单正在处理中，请稍后重试");
             }
-            walletLocked=walletLock.tryLock(3, 10, TimeUnit.SECONDS);
-            if(!walletLocked){
+            walletLocked = walletLock.tryLock(3, 10, TimeUnit.SECONDS);
+            if (!walletLocked) {
                 return Result.fail("钱包正在处理中，请稍后重试");
             }
+            //失败直接return，不触发回滚
             Order order = query().eq("order_no", orderNo).one();
-
             if (order == null) {
                 return Result.fail("订单不存在");
             }
@@ -573,18 +576,16 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             if (wallet.getBalance().doubleValue() < amount.doubleValue()) {
                 return Result.fail("钱包余额不足,请氪金!!!");
             }
+
+            //DB操作，失败整体回滚
             // 扣减钱包余额
             wallet.setBalance(wallet.getBalance().subtract(amount));
             walletService.updateById(wallet);
-            evictWalletCache(userId);
 
             //更新订单
             order.setStatus(OrderConstant.ORDER_STATUS_PAID);
             order.setPayTime(LocalDateTime.now());
             updateById(order);
-            evictOrderListCache(userId);// 清除列表缓存
-            evictOrderDetailCache(orderNo);// 清除详情缓存
-            evictAuthCache(userId);// 总消费和出行次数变化
 
             // 保存钱包记录
             WalletRecord walletRecord = new WalletRecord();
@@ -597,9 +598,15 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             walletRecord.setCreatedAt(LocalDateTime.now());
             walletRecordService.save(walletRecord);
 
+            evictWalletCache(userId);// 清除钱包缓存
+            evictOrderListCache(userId);// 清除列表缓存
+            evictOrderDetailCache(orderNo);// 清除详情缓存
+            evictAuthCache(userId);// 总消费和出行次数变化
+
             return Result.ok("支付成功");
-        } catch (Exception e) {
-            log.warn("支付订单获取锁被中断,orderNo={}", orderNo, e);
+        } catch (InterruptedException e) {
+            log.warn("支付订单获取锁被中断,orderNo={}", orderNo);
+            Thread.currentThread().interrupt();
             return Result.fail("系统繁忙，请稍后重试");
         } finally {
             if (locked && lock.isHeldByCurrentThread()) {//判断是否是当前线程持有锁
@@ -615,9 +622,19 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
      * 保存选座到order_ticket
      */
     private void saveOrderTicket(OrderSubmitDTO orderSubmitDTO, String orderNo, List<String> selectedSeats, TrainStock ticket) {
-        for (int i = 0; i < orderSubmitDTO.getPassengerIds().size(); i++) {
-            Long passengerId = orderSubmitDTO.getPassengerIds().get(i);
-            Passenger p = passengerService.query().eq("id", passengerId).one();
+        List<Long> passengerIds = orderSubmitDTO.getPassengerIds();
+        // 一次性批量查询所有乘客
+        Map<Long, Passenger> passengerMap = passengerService.query()
+                .in("id", passengerIds)
+                .list()
+                .stream()
+                .collect(Collectors.toMap(Passenger::getId, p -> p));
+
+        // 组装所有票据
+        List<OrderTicket> orderTickets = new ArrayList<>();
+        for (int i = 0; i < passengerIds.size(); i++) {
+            Long passengerId = passengerIds.get(i);
+            Passenger p = passengerMap.get(passengerId);
             if (p != null) {
                 OrderTicket orderTicket = new OrderTicket();
                 orderTicket.setOrderNo(orderNo);
@@ -628,8 +645,12 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                 orderTicket.setSeatNo(selectedSeats != null && i < selectedSeats.size() ? selectedSeats.get(i) : "");
                 orderTicket.setTicketPrice(ticket.getPrice());
                 orderTicket.setCreatedAt(LocalDateTime.now());
-                orderTicketService.save(orderTicket);
+                orderTickets.add(orderTicket);
             }
+        }
+        // 批量插入
+        if (!orderTickets.isEmpty()) {
+            orderTicketService.saveBatch(orderTickets);
         }
     }
 
@@ -667,6 +688,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 
     /**
      * 原子校验并删除提交令牌（使用 Lua 脚本保证原子性）
+     *
      * @param token  提交令牌
      * @param userId 当前用户ID
      * @return 是否有效
@@ -690,6 +712,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             stringRedisTemplate.delete(keys);
         }
     }
+
     /**
      * 清除订单详情缓存
      */
@@ -739,17 +762,42 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     }
 
     /**
+     * 统计在途（WAITING）订单已预留的座位数
+     * 用于 Redis 库存重建时扣除，避免超卖
+     */
+    private int getWaitingSeatCount(String trainNo, LocalDate trainDate, String seatType) {
+        List<Order> waitingOrders = query().eq("train_no", trainNo)
+                .eq("train_date", trainDate)
+                .eq("seat_type", seatType)
+                .eq("status", OrderConstant.ORDER_STATUS_WAITING)
+                .list();
+        return waitingOrders.stream()
+                .mapToInt(Order::getSeatCount)
+                .sum();
+    }
+
+    /**
      * 处理订单成功,数据库更新订单状态和列车余票,并从排队队列中移除订单
      */
+    @Transactional(rollbackFor = Exception.class)
     public void processOrderSuccess(Long orderId, String orderNo, String queueKey) {
         Order order = query().eq("id", orderId).one();
         if (order == null) {
             log.error("订单{}处理失败，订单不存在", orderNo);
             return;
         }
-        order.setStatus(OrderConstant.ORDER_STATUS_SUCCESS);
-        order.setWaitCount(0);
-        updateById(order);//数据库更新订单信息
+        //CAS：仅当排队中时才更新订单状态和等待次数(乐观锁幂等)
+        boolean casSuccess = update()
+                .eq("id", orderId)
+                .eq("status", OrderConstant.ORDER_STATUS_WAITING)
+                .set("status", OrderConstant.ORDER_STATUS_SUCCESS)
+                .set("wait_count", 0)
+                .update();
+        if (!casSuccess) {
+            log.error("订单{}处理过了，跳过重复消费", orderNo);
+            return;
+        }
+
         evictOrderListCache(order.getUserId());// 清除列表缓存
         evictOrderDetailCache(orderNo);// 清除详情缓存
         evictAuthCache(order.getUserId());

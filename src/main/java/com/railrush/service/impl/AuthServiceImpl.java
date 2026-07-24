@@ -107,10 +107,6 @@ public class AuthServiceImpl extends ServiceImpl<AuthMapper, User> implements Au
         BeanUtils.copyProperties(auth, authProfileVO);
         Stats stats = new Stats();
         //获取总购票数和总消费金额以及出行次数
-        Integer traveled = orderService.query()
-                .eq("user_id", authId)
-                .eq("status", OrderConstant.ORDER_STATUS_PAID)
-                .count().intValue();
         List<Order> orders = orderService.query()
                 .eq("user_id", authId)
                 .eq("status", OrderConstant.ORDER_STATUS_PAID)
@@ -124,7 +120,7 @@ public class AuthServiceImpl extends ServiceImpl<AuthMapper, User> implements Au
         //设置总购票数和总消费金额以及出行次数
         stats.setTotalSeats(totalSeats);
         stats.setTotalSpent(totalSpent);
-        stats.setTraveled(traveled);
+        stats.setTraveled(orders.size());
         authProfileVO.setStats(stats);
 
         try {
