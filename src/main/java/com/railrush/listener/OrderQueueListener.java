@@ -35,10 +35,10 @@ public class OrderQueueListener {
         RLock lock = redissonClient.getLock(RedisKeyConstant.ORDER_PAY_LOCK + orderNo);
         boolean locked = false;
         try {
-            locked = lock.tryLock(0, 10, TimeUnit.SECONDS);
+            locked = lock.tryLock(3, 10, TimeUnit.SECONDS);
             if (!locked) {
-                log.warn("订单{}正在处理中，跳过", orderNo);
-                return;
+                log.warn("订单{}正在处理中，获取锁失败，抛异常触发MQ重试", orderNo);
+                throw new RuntimeException("订单" + orderNo + "正在处理中，获取锁失败");
             }
             // Redis 库存已在 submit() 同步扣减，此处直接处理订单成功
             orderService.processOrderSuccess(orderId, orderNo, queueKey);
