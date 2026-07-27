@@ -35,8 +35,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.interceptor.TransactionAspectSupport;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -139,7 +143,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                     .eq("seat_type", orderConfirmDTO.getSeatType())
                     .list()
                     .stream()
-                    .map(ot -> ot.getSeatNo())
+                    .map(OrderTicket::getSeatNo)
                     .filter(seatNo -> seatNo != null && !seatNo.isEmpty())
                     .collect(Collectors.toList());
         }
@@ -268,14 +272,19 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             // 新订单，清除列表缓存
             evictOrderListCache(userId);
 
-            //发送MQ消息
+            //发送MQ消息（事务提交后再发送，避免消费者读到未提交的数据导致消息静默丢失）
             Map<String, Object> msg = new HashMap<>();
             msg.put("orderId", order.getId());
             msg.put("orderNo", orderNo);
             msg.put("trainNo", t.getTrainNo());
             msg.put("trainDate", orderSubmitDTO.getTrainDate().toString());
             msg.put("seatType", orderSubmitDTO.getSeatType());
-            rabbitTemplate.convertAndSend(OrderConstant.ORDER_QUEUE, msg);
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    rabbitTemplate.convertAndSend(OrderConstant.ORDER_QUEUE, msg);
+                }
+            });
 
             //封装订单提交信息
             OrderSubmitVO orderSubmitVO = new OrderSubmitVO(order.getId(), orderNo);
@@ -284,6 +293,11 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         } catch (DuplicateKeyException e) {
             TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             stringRedisTemplate.opsForValue().increment(stockKey, seatCount);
+            String errMsg = e.getMessage() != null ? e.getMessage() : "";
+            if (errMsg.contains("uk_seat")) {
+                log.warn("用户{}选座冲突，车次{}，座位已被他人锁定，库存已回补", userId, orderSubmitDTO.getTrainNo());
+                return Result.fail("该座位已被他人选购，请更换座位重试");
+            }
             log.warn("用户{}重复下单被拦截，车次{}，库存已回补", userId, orderSubmitDTO.getTrainNo());
             return Result.fail("您已购买过该车次的车票，请勿重复购买");
         } catch (Exception e) {
@@ -466,7 +480,20 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                     return passengerVO;
                 })
                 .collect(Collectors.toList()));
-        BigDecimal refundFee = orderVO.getTotalAmount().multiply(RefundConstant.HAND_FEE);
+        // 根据距开车时间计算阶梯手续费
+        LocalDateTime departureTime = LocalDateTime.of(order.getTrainDate(), order.getStartTime().toLocalTime());
+        long hoursUntilDeparture = Duration.between(LocalDateTime.now(), departureTime).toHours();
+        BigDecimal feeRate;
+        if (hoursUntilDeparture >= 15 * 24) {
+            feeRate = RefundConstant.HAND_FEE_FREE;
+        } else if (hoursUntilDeparture >= 48) {
+            feeRate = RefundConstant.HAND_FEE_5;
+        } else if (hoursUntilDeparture >= 24) {
+            feeRate = RefundConstant.HAND_FEE_10;
+        } else {
+            feeRate = RefundConstant.HAND_FEE_20;
+        }
+        BigDecimal refundFee = orderVO.getTotalAmount().multiply(feeRate).setScale(2, RoundingMode.HALF_UP);
         orderDetail.setRefundFee(refundFee);
         // 减去手续费
         BigDecimal refundAmount = orderVO.getTotalAmount().subtract(refundFee);
@@ -509,6 +536,9 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             evictOrderDetailCache(orderNo);// 清除详情缓存
             // 删除抢票成功时间缓存
             stringRedisTemplate.delete(RedisKeyConstant.SUCCESS_TIME_PREFIX + orderNo);
+            // 删除票据记录，释放座位占用（允许重新购买）
+            orderTicketService.query().eq("order_no", orderNo).list()
+                    .forEach(ticket -> orderTicketService.removeById(ticket.getId()));
 
             // 1. 数据库库存返还：sold = sold - seatCount（带下界保护，防止sold变为负数）
             boolean updated = trainStockService.update(
@@ -626,6 +656,8 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             evictOrderListCache(userId);// 清除列表缓存
             evictOrderDetailCache(orderNo);// 清除详情缓存
             evictAuthCache(userId);// 总消费和出行次数变化
+            // 删除支付超时key，防止过期事件触发误取消
+            stringRedisTemplate.delete(RedisKeyConstant.ORDER_PAY_TIMEOUT_PREFIX + orderNo);
 
             return Result.ok("支付成功");
         } catch (InterruptedException e) {
@@ -662,6 +694,8 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             if (p != null) {
                 OrderTicket orderTicket = new OrderTicket();
                 orderTicket.setOrderNo(orderNo);
+                orderTicket.setTrainNo(orderSubmitDTO.getTrainNo());
+                orderTicket.setTrainDate(orderSubmitDTO.getTrainDate());
                 orderTicket.setPassengerId(passengerId);
                 orderTicket.setPassengerName(p.getName());
                 orderTicket.setIdCard(p.getIdCard());
@@ -855,6 +889,14 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                 orderNo// ARGV[1]：订单号
         );
         log.info("订单{}处理成功", orderNo);
+
+        // 设置支付超时key：15分钟后过期触发Redis keyspace通知，自动取消未支付订单
+        stringRedisTemplate.opsForValue().set(
+                RedisKeyConstant.ORDER_PAY_TIMEOUT_PREFIX + orderNo,
+                orderNo,
+                OrderConstant.ORDER_PAY_TIMEOUT_MINUTES, TimeUnit.MINUTES
+        );
+        log.info("订单{}支付超时key已设置，{}分钟后过期触发自动取消", orderNo, OrderConstant.ORDER_PAY_TIMEOUT_MINUTES);
     }
 
     /**
@@ -880,6 +922,9 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         evictOrderListCache(order.getUserId());// 清除列表缓存
         evictOrderDetailCache(orderNo);// 清除详情缓存
         evictAuthCache(order.getUserId());
+        // 删除票据记录，释放座位占用（允许重新购买）
+        orderTicketService.query().eq("order_no", orderNo).list()
+                .forEach(ticket -> orderTicketService.removeById(ticket.getId()));
 
         // Redis 库存回补：订单失败需归还submit时预扣的库存
         String stockKey = RedisKeyConstant.STOCK_KEY_PREFIX

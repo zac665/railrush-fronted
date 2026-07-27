@@ -1,19 +1,12 @@
 package com.railrush.listener;
 
-import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
-import com.railrush.common.constant.OrderConstant;
 import com.railrush.common.constant.RedisKeyConstant;
 import com.railrush.common.constant.RefundConstant;
 import com.railrush.common.constant.WalletConstant;
 import com.railrush.pojo.entity.Refund;
 import com.railrush.pojo.entity.TrainStock;
-import com.railrush.pojo.entity.Wallet;
 import com.railrush.pojo.entity.WalletRecord;
-import com.railrush.service.OrderService;
 import com.railrush.service.RefundService;
-import com.railrush.service.TrainStockService;
-import com.railrush.service.WalletRecordService;
-import com.railrush.service.WalletService;
 import com.railrush.service.impl.OrderServiceImpl;
 import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RLock;
@@ -57,8 +50,8 @@ public class RefundQueueListener {
             // 查询已创建的退款记录（状态为处理中）
             Refund refund = refundService.query().eq("order_no", orderNo).one();
             if (refund == null) {
-                log.info("订单{}不存在退款记录，无法处理", orderNo);
-                return;
+                // 抛异常触发MQ重试，防止消息静默丢失
+                throw new RuntimeException("订单" + orderNo + "退款记录不存在，等待重试");
             }
             if (refund.getStatus() != null && refund.getStatus() == RefundConstant.REFUND_STATUS_SUCCESS) {
                 log.info("订单{}退款已完成，跳过重复处理", orderNo);
@@ -97,7 +90,9 @@ public class RefundQueueListener {
             Thread.currentThread().interrupt();// 恢复中断状态
             throw new RuntimeException("退款处理中，获取锁被中断，请稍后重试");
         } catch (DuplicateKeyException e) {
-            log.info("订单{}已存在退款记录，不再重复处理", orderNo);
+            // 事务已回滚，退款未完成，必须抛异常触发MQ重试（重试时CAS会幂等跳过已完成的步骤）
+            log.warn("订单{}退款处理遇到重复键异常，触发重试", orderNo, e);
+            throw new RuntimeException("订单" + orderNo + "退款处理异常，等待重试", e);
         } catch (Exception e) {
             throw e;
         } finally {

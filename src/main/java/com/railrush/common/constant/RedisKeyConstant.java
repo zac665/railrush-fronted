@@ -49,4 +49,6 @@ public class RedisKeyConstant {
     public static final String VERIFY_CODE_KEY = "railrush:auth:register:verifycode:";
     //refreshToken缓存key前缀
     public static final String REFRESH_TOKEN_KEY = "railrush:auth:refresh:";
+    // 订单支付超时key前缀（key过期触发自动取消）: railrush:order:pay_timeout:{orderNo}
+    public static final String ORDER_PAY_TIMEOUT_PREFIX = "railrush:order:pay_timeout:";
 }

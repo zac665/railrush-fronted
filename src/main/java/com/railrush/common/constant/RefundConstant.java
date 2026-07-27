@@ -3,8 +3,14 @@ package com.railrush.common.constant;
 import java.math.BigDecimal;
 
 public class RefundConstant {
-    //手续费5%
-    public static final BigDecimal HAND_FEE = BigDecimal.valueOf(0.05);
+    //开车前15天以上：免手续费
+    public static final BigDecimal HAND_FEE_FREE = BigDecimal.ZERO;
+    //开车前48小时~15天：收取票价5%手续费
+    public static final BigDecimal HAND_FEE_5 = BigDecimal.valueOf(0.05);
+    //开车前24~48小时：收取票价10%手续费
+    public static final BigDecimal HAND_FEE_10 = BigDecimal.valueOf(0.10);
+    //开车前不足24小时：收取票价20%手续费
+    public static final BigDecimal HAND_FEE_20 = BigDecimal.valueOf(0.20);
     // RabbitMQ 队列名
     public static final String REFUND_QUEUE = "railrush.refund.queue";
     //退票最长时间

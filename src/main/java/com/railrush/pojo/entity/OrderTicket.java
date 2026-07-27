@@ -7,6 +7,7 @@ import lombok.NoArgsConstructor;
 
 import java.io.Serializable;
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 @Data
@@ -16,6 +17,8 @@ import java.time.LocalDateTime;
 public class OrderTicket implements Serializable {
     private Long id;
     private String orderNo;//订单号
+    private String trainNo;//车次号
+    private LocalDate trainDate;//乘车日期
     private Long passengerId;//乘车人ID
     private String passengerName;//乘车人姓名
     private String idCard;//身份证号

@@ -37,4 +37,8 @@ public class OrderConstant {
     public static final String ORDER_DLX="railrush.order.dix";
     //订单死信队列
     public static final String ORDER_DLQ="railrush.order.dlq";
+
+    // ==================== 支付超时自动取消 ====================
+    // 支付超时时间（分钟）
+    public static final int ORDER_PAY_TIMEOUT_MINUTES = 15;
 }

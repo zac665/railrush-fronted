@@ -109,7 +109,14 @@ public class RefundServiceImpl extends ServiceImpl<RefundMapper, Refund> impleme
             map.put("trainDate", order.getTrainDate().toString());
             map.put("seatType", order.getSeatType());
             map.put("seatCount", order.getSeatCount());
-            rabbitTemplate.convertAndSend(RefundConstant.REFUND_QUEUE, map);
+            try {
+                rabbitTemplate.convertAndSend(RefundConstant.REFUND_QUEUE, map);
+            } catch (Exception mqEx) {
+                // MQ发送失败：删除已落库的退款记录，防止永久卡在"处理中"
+                log.error("退款MQ消息发送失败，回滚退款记录, orderNo={}", orderNo, mqEx);
+                removeById(refund.getId());
+                return Result.fail("系统繁忙，退票申请未提交成功，请稍后重试");
+            }
             return Result.ok();
         } catch (InterruptedException e) {
             log.warn("退票获取锁被中断, orderNo={}", orderNo, e);
@@ -187,14 +194,19 @@ public class RefundServiceImpl extends ServiceImpl<RefundMapper, Refund> impleme
             walletRecordService.save(walletRecord);
         }
 
-        //数据库库存返还
-        trainStockService.update(
+        //数据库库存返还（带下界保护，防止sold变为负数）
+        boolean stockUpdated = trainStockService.update(
                 new LambdaUpdateWrapper<TrainStock>()
                         .eq(TrainStock::getTrainId, trainId)
                         .eq(TrainStock::getTrainDate,trainDate)
                         .eq(TrainStock::getSeatType, seatType)
-                        .setSql("sold=sold-" + seatCount)//原子地减少库存
+                        .ge(TrainStock::getSold, seatCount)
+                        .setSql("sold=sold-" + seatCount)
         );
+        if (!stockUpdated) {
+            log.error("订单{}数据库库存返还失败，sold不足", refund.getOrderNo());
+            throw new RuntimeException("订单" + refund.getOrderNo() + "数据库库存返还失败");
+        }
     }
 
 }
