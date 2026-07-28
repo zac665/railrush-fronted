@@ -174,60 +174,65 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             return Result.fail("提交令牌无效");
         }
 
-        Train t = trainService.query()
-                .eq("train_no", orderSubmitDTO.getTrainNo())
-                .one();
-        if (t == null) {
-            return Result.fail("车次不存在");
-        }
-
-        // 检查用户是否已有该车次的活跃订单（防止反复进确认页重复提交）
-        long activeOrderCount = query()
-                .eq("user_id", userId)
-                .eq("train_id", t.getId())
-                .eq("train_date", orderSubmitDTO.getTrainDate())
-                .eq("seat_type", orderSubmitDTO.getSeatType())
-                .in("status", OrderConstant.ORDER_STATUS_WAITING,
-                        OrderConstant.ORDER_STATUS_SUCCESS,
-                        OrderConstant.ORDER_STATUS_PAID)
-                .count();
-        if (activeOrderCount > 0) {
-            return Result.fail("您已购买过该车次的车票，请勿重复购买");
-        }
-
-        TrainStock ticket = trainStockService.query()
-                .eq("train_id", t.getId())
-                .eq("train_date", orderSubmitDTO.getTrainDate())
-                .eq("seat_type", orderSubmitDTO.getSeatType())
-                .one();
-        if (ticket == null) {
-            return Result.fail("车次库存不存在");
-        }
-
-        // ==================== 先校验库存（快速失败，不写DB） ====================
+        String stockKey = null;
         int seatCount = orderSubmitDTO.getPassengerIds().size();
-        String stockKey = RedisKeyConstant.STOCK_KEY_PREFIX
-                + t.getTrainNo() + ":"
-                + orderSubmitDTO.getTrainDate() + ":"
-                + orderSubmitDTO.getSeatType();
-        // 初始化 Redis 库存（不存在时从 DB 重建，扣除在途订单预留量，不设 TTL）
-        // 使用 setIfAbsent 保证并发下仅一个线程初始化成功，避免 get+set 竞态覆盖
-        if (stringRedisTemplate.opsForValue().get(stockKey) == null) {
-            int waitingSeats = getWaitingSeatCount(t.getTrainNo(), orderSubmitDTO.getTrainDate(), orderSubmitDTO.getSeatType());
-            int availableStock = Math.max(ticket.getStock() - waitingSeats, 0);
-            stringRedisTemplate.opsForValue().setIfAbsent(stockKey, String.valueOf(availableStock));
-        }
-        // Lua 脚本原子扣减库存
-        Long deductResult = stringRedisTemplate.execute(
-                deductStockScript,
-                Collections.singletonList(stockKey),
-                String.valueOf(seatCount)
-        );
-        if (deductResult == null || deductResult != 1) {
-            return Result.fail("库存不足，抢票失败");
-        }
-        // ==================== 库存充足，创建订单 ====================
+
         try {
+            Train t = trainService.query()
+                    .eq("train_no", orderSubmitDTO.getTrainNo())
+                    .one();
+            if (t == null) {
+                restoreSubmitToken(submitToken, userId);
+                return Result.fail("车次不存在");
+            }
+
+            // 检查用户是否已有该车次的活跃订单（防止反复进确认页重复提交）
+            long activeOrderCount = query()
+                    .eq("user_id", userId)
+                    .eq("train_id", t.getId())
+                    .eq("train_date", orderSubmitDTO.getTrainDate())
+                    .eq("seat_type", orderSubmitDTO.getSeatType())
+                    .in("status", OrderConstant.ORDER_STATUS_WAITING,
+                            OrderConstant.ORDER_STATUS_SUCCESS,
+                            OrderConstant.ORDER_STATUS_PAID)
+                    .count();
+            if (activeOrderCount > 0) {
+                return Result.fail("您已购买过该车次的车票，请勿重复购买");
+            }
+
+            TrainStock ticket = trainStockService.query()
+                    .eq("train_id", t.getId())
+                    .eq("train_date", orderSubmitDTO.getTrainDate())
+                    .eq("seat_type", orderSubmitDTO.getSeatType())
+                    .one();
+            if (ticket == null) {
+                restoreSubmitToken(submitToken, userId);
+                return Result.fail("车次库存不存在");
+            }
+
+            // ==================== 先校验库存（快速失败，不写DB） ====================
+            stockKey = RedisKeyConstant.STOCK_KEY_PREFIX
+                    + t.getTrainNo() + ":"
+                    + orderSubmitDTO.getTrainDate() + ":"
+                    + orderSubmitDTO.getSeatType();
+            // 初始化 Redis 库存（不存在时从 DB 重建，扣除在途订单预留量，不设 TTL）
+            // 使用 setIfAbsent 保证并发下仅一个线程初始化成功，避免 get+set 竞态覆盖
+            if (stringRedisTemplate.opsForValue().get(stockKey) == null) {
+                int waitingSeats = getWaitingSeatCount(t.getTrainNo(), orderSubmitDTO.getTrainDate(), orderSubmitDTO.getSeatType());
+                int availableStock = Math.max(ticket.getStock() - waitingSeats, 0);
+                stringRedisTemplate.opsForValue().setIfAbsent(stockKey, String.valueOf(availableStock));
+            }
+            // Lua 脚本原子扣减库存
+            Long deductResult = stringRedisTemplate.execute(
+                    deductStockScript,
+                    Collections.singletonList(stockKey),
+                    String.valueOf(seatCount)
+            );
+            if (deductResult == null || deductResult != 1) {
+                restoreSubmitToken(submitToken, userId);
+                return Result.fail("库存不足，抢票失败");
+            }
+            // ==================== 库存充足，创建订单 ====================
             Order order = new Order();
             //生成全局唯一订单号
             String orderNo = generateOrderNo();
@@ -292,7 +297,8 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             return Result.ok(orderSubmitVO);
         } catch (DuplicateKeyException e) {
             TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
-            stringRedisTemplate.opsForValue().increment(stockKey, seatCount);
+            if (stockKey != null) stringRedisTemplate.opsForValue().increment(stockKey, seatCount);
+            restoreSubmitToken(submitToken, userId);
             String errMsg = e.getMessage() != null ? e.getMessage() : "";
             if (errMsg.contains("uk_seat")) {
                 log.warn("用户{}选座冲突，车次{}，座位已被他人锁定，库存已回补", userId, orderSubmitDTO.getTrainNo());
@@ -301,10 +307,11 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             log.warn("用户{}重复下单被拦截，车次{}，库存已回补", userId, orderSubmitDTO.getTrainNo());
             return Result.fail("您已购买过该车次的车票，请勿重复购买");
         } catch (Exception e) {
-            // 数据库写入失败，手动标记事务回滚 + 回补 Redis 库存
+            // 数据库写入失败，手动标记事务回滚 + 回补 Redis 库存 + 归还令牌
             TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
-            stringRedisTemplate.opsForValue().increment(stockKey, seatCount);
-            log.error("订单创建失败，Redis库存已回补{}张", seatCount, e);
+            if (stockKey != null) stringRedisTemplate.opsForValue().increment(stockKey, seatCount);
+            restoreSubmitToken(submitToken, userId);
+            log.error("订单创建失败，Redis库存已回补{}张，令牌已归还", seatCount, e);
             return Result.fail("系统繁忙，请稍后重试");
         }
     }
@@ -759,6 +766,18 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                 userId.toString()
         );
         return result != null && result == 1;
+    }
+
+    /**
+     * 业务失败时归还提交令牌（允许用户重试，避免因后端处理失败导致用户被卡死）
+     *
+     * @param token  提交令牌
+     * @param userId 当前用户ID
+     */
+    private void restoreSubmitToken(String token, Long userId) {
+        if (token == null || userId == null) return;
+        stringRedisTemplate.opsForValue()
+                .set(RedisKeyConstant.TOKEN_PREFIX + token, userId.toString(), 10 * 60, TimeUnit.SECONDS);
     }
 
     /**

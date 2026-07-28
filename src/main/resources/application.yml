@@ -2,10 +2,10 @@ server:
   port: 8080
   tomcat:
     threads:
-      max: 2000
-      min-spare: 100
-    max-connections: 5000
-    accept-count: 1000
+      max: 5000
+      min-spare: 200
+    max-connections: 8000
+    accept-count: 2000
     connection-timeout: 60000
 
 
