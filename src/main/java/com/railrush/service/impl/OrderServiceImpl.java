@@ -49,26 +49,45 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
+/**
+ * 订单模块核心服务实现
+ * <p>职责：确认订单、提交订单(抢票)、状态轮询、订单列表/详情、取消、支付，
+ * 以及 MQ 异步处理回调（抢票成功/失败）
+ * <p>技术要点：
+ * 1. 高并发抢票：先 Redis Lua 预检扣库存快速失败，再写 DB，避免 DB 压力
+ * 2. 防重复提交：一次性提交令牌（Lua 原子校验+删除，失败可归还重试）
+ * 3. 并发安全：Redisson 分布式锁 + 数据库 CAS 状态更新 + SQL 级库存上下界保护
+ * 4. 缓存一致性：订单/详情/钱包/车次等缓存采用"写后失效"策略
+ */
 @Service
 @Slf4j
 public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements OrderService {
 
+    /** 乘车人服务（确认页常用联系人、下单时查乘车人信息） */
     @Autowired
     private PassengerService passengerService;
+    /** Redis 操作模板（库存/队列/令牌/缓存等） */
     @Autowired
     private StringRedisTemplate stringRedisTemplate;
+    /** 车次服务 */
     @Autowired
     private TrainService trainService;
+    /** 车次库存服务（DB 层余票/已售量） */
     @Autowired
     private TrainStockService trainStockService;
+    /** 车票服务（一人一票的选座记录） */
     @Autowired
     private OrderTicketService orderTicketService;
+    /** 钱包服务（支付扣款） */
     @Autowired
     private WalletService walletService;
+    /** 钱包流水服务（支付记账） */
     @Autowired
     private WalletRecordService walletRecordService;
+    /** RabbitMQ 模板（提交订单后异步投递抢票消息） */
     @Autowired
     private RabbitTemplate rabbitTemplate;
+    /** Redisson 客户端（分布式锁） */
     @Autowired
     private RedissonClient redissonClient;
 
@@ -77,8 +96,12 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     private DefaultRedisScript<Long> getQueuePositionScript;// 获取队列位置脚本
     private DefaultRedisScript<Long> dequeueOrderScript;// 出队脚本
     private DefaultRedisScript<Long> validateDeleteTokenScript;// 原子校验并删除提交令牌脚本
-    private final ObjectMapper objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());// JSON工具
+    private final ObjectMapper objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());// JSON工具（注册JavaTimeModule支持LocalDateTime序列化）
 
+    /**
+     * Bean 初始化时加载 classpath 下的 5 个 Lua 脚本
+     * Lua 脚本在 Redis 端原子执行，避免高并发下的竞态条件
+     */
     @PostConstruct
     public void init() {
         deductStockScript = new DefaultRedisScript<>();
@@ -99,7 +122,15 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     }
 
     /**
-     * 确认订单
+     * 确认订单（订单确认页数据初始化）
+     * <p>流程：
+     * 1. 查询当前用户的常用乘车人
+     * 2. 生成一次性提交令牌（防重复提交凭证，存 Redis，10 分钟有效）
+     * 3. 查询该车次已售座位（前端选座页置灰不可选）
+     * 4. 查询该席别总座位数
+     *
+     * @param orderConfirmDTO 车次号/乘车日期/席别
+     * @return ConfirmOrderVO（已售座位、乘车人列表、提交令牌、总座位数）
      */
     @Override
     public Result confirm(OrderConfirmDTO orderConfirmDTO) {
@@ -127,7 +158,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             return Result.fail("车次不存在");
         }
         List<String> soldSeats = new ArrayList<>();
-        //获取已被选中的座位
+        //获取已被选中的座位：先查活跃订单（排队中/成功/已支付）的订单号
         List<String> activeOrderNos = query()
                 .eq("train_id", t.getId())
                 .eq("train_date", orderConfirmDTO.getTrainDate())
@@ -138,6 +169,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                 .list()
                 .stream().map(Order::getOrderNo).collect(Collectors.toList());
         if (!activeOrderNos.isEmpty()) {
+            // 再根据订单号批量查车票，提取非空座位号
             soldSeats = orderTicketService.query()
                     .in("order_no", activeOrderNos)
                     .eq("seat_type", orderConfirmDTO.getSeatType())
@@ -161,7 +193,19 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     }
 
     /**
-     * 提交订单
+     * 提交订单（抢票核心入口，高并发设计）
+     * <p>流程：
+     * 1. Lua 原子校验并消费提交令牌，防止并发重复提交
+     * 2. DB 校验：车次存在性、同车次重复下单、库存记录存在性
+     * 3. Redis 库存预检：Lua 原子扣减，库存不足快速失败（不写 DB）
+     * 4. 库存充足后事务内创建订单+车票（WAITING 排队状态）
+     * 5. 加入排队队列（ZSET），记录排队位置
+     * 6. 事务提交后发送 MQ 消息，异步执行抢票处理
+     * <p>补偿机制：任何失败均回滚事务 + 回补 Redis 库存 + 归还令牌（允许重试）
+     *
+     * @param request        用于获取 X-Request-Token 请求头（提交令牌）
+     * @param orderSubmitDTO 下单参数（车次/日期/席别/乘客/选中座位）
+     * @return OrderSubmitVO（订单ID + 订单号）
      */
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -174,7 +218,9 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             return Result.fail("提交令牌无效");
         }
 
+        // stockKey 声明在 try 外，保证 catch 块能定位并回补 Redis 库存
         String stockKey = null;
+        // 购票数量 = 乘客数量
         int seatCount = orderSubmitDTO.getPassengerIds().size();
 
         try {
@@ -296,6 +342,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             //返回订单提交信息
             return Result.ok(orderSubmitVO);
         } catch (DuplicateKeyException e) {
+            // 唯一索引冲突：uk_seat（选座被他人先占）或同车次重复下单，DB层兜底拦截
             TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             if (stockKey != null) stringRedisTemplate.opsForValue().increment(stockKey, seatCount);
             restoreSubmitToken(submitToken, userId);
@@ -317,7 +364,13 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     }
 
     /**
-     * 查询订单状态
+     * 查询订单状态（前端提交订单后轮询使用）
+     * <p>按状态返回附加信息：
+     * - 抢票成功(待支付)：返回支付金额 + 抢票成功时间（用于支付倒计时，取 Redis 保证多端一致）
+     * - 排队中：通过 Lua 脚本查询 Redis 队列中的实时排队位置
+     *
+     * @param orderNo 订单号
+     * @return OrderStatusVO（状态文案/金额/成功时间/排队位置）
      */
     @Override
     public Result status(String orderNo) {
@@ -327,6 +380,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         }
         Integer status = order.getStatus();
         OrderStatusVO orderStatusVO = new OrderStatusVO();
+        // 状态码 → 前端展示文案
         orderStatusVO.setStatus(switch (status) {
             case 0 -> OrderConstant.ORDER_STATUS_WAITING_DESC;
             case 1 -> OrderConstant.ORDER_STATUS_SUCCESS_DESC;
@@ -366,7 +420,14 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     }
 
     /**
-     * 获取订单列表
+     * 分页查询当前用户的订单列表（缓存优先策略）
+     * <p>缓存设计：
+     * - key：railrush:order:list:cache:{userId}:{page}:{size}，按用户+分页维度缓存
+     * - 空结果短 TTL 缓存防穿透；随机 TTL 防雪崩
+     * - 写操作（下单/支付/取消等）主动清除缓存保证一致性
+     *
+     * @param orderDTO 分页参数
+     * @return PageResult&lt;OrderVO&gt;（按创建时间倒序）
      */
     @Override
     public Result getOrders(OrderDTO orderDTO) {
@@ -424,7 +485,10 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     }
 
     /**
-     * 获取订单详情
+     * 查询订单详情（缓存优先，未命中查 DB 并回填，随机 TTL 防雪崩）
+     *
+     * @param orderNo 订单号
+     * @return OrderDetail（订单信息+乘客车票+退款预览金额）
      */
     @Override
     public Result getOrderDetails(String orderNo) {
@@ -456,7 +520,12 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     }
 
     /**
-     * 获取订单详情
+     * 组装订单详情对象（内部方法）
+     * <p>包含：基础订单信息、每位乘客的车票（座位/票价）、退款预览
+     * <p>退款阶梯手续费按距开车时间计算：≥15天免收、≥48小时5%、≥24小时10%、其余20%
+     *
+     * @param order 订单实体
+     * @return OrderDetail
      */
     public OrderDetail getOrderDetail(Order order) {
         String orderNo = order.getOrderNo();
@@ -469,6 +538,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         orderDetail.setArriveTime(order.getArriveTime().toString());
         orderDetail.setSeatType(order.getSeatType());
 
+        // 查询该订单下所有车票（每位乘客一张）
         List<OrderTicket> tickets = orderTicketService.query()
                 .eq("order_no", orderNo)
                 .list();
@@ -478,6 +548,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                 order.getPayTime().format(DateTimeFormatter
                         .ofPattern("yyyy-MM-dd HH:mm:ss")) : null);
         orderDetail.setPassengerVOSs(tickets.stream()
+                // 车票 → 乘客VO（姓名/身份证/座位/票价）
                 .map(t -> {
                     PassengerVO passengerVO = new PassengerVO();
                     passengerVO.setName(t.getPassengerName());
@@ -502,15 +573,19 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         }
         BigDecimal refundFee = orderVO.getTotalAmount().multiply(feeRate).setScale(2, RoundingMode.HALF_UP);
         orderDetail.setRefundFee(refundFee);
-        // 减去手续费
+        // 实际退款金额 = 订单总额 - 手续费
         BigDecimal refundAmount = orderVO.getTotalAmount().subtract(refundFee);
         orderDetail.setRefundAmount(refundAmount);
         return orderDetail;
     }
 
     /**
-     * 取消订单（超时未支付）
+     * 取消订单（用户主动取消 / 支付超时自动取消）
      * 使用 ORDER_PAY_LOCK 与 payOrder 共享同一把锁，保证取消与支付互斥
+     * <p>取消成功后：CAS 置状态 → 清缓存 → 删车票释放座位 → DB 库存返还 → Redis 库存返还
+     *
+     * @param orderNo 订单号
+     * @return 取消结果（仅抢票成功待支付状态的订单可取消）
      */
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -583,7 +658,14 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     }
 
     /**
-     * 支付订单
+     * 支付订单（钱包余额支付）
+     * <p>并发控制：订单锁（同订单互斥，与取消共用）+ 钱包锁（同用户钱包互斥）双锁保护
+     * <p>事务内操作：钱包扣款（SQL 级 CAS 防透支）→ 订单状态置已支付 → 钱包流水记账，任一失败整体回滚
+     * <p>支付成功后清除相关缓存及支付超时 key（防止过期事件误触发自动取消）
+     *
+     * @param orderNo     订单号
+     * @param payOrderDTO 支付参数（支付方式）
+     * @return 支付结果
      */
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -607,7 +689,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             if (!walletLocked) {
                 return Result.fail("钱包正在处理中，请稍后重试");
             }
-            //失败直接return，不触发回滚
+            //失败直接return，不触发回滚（业务校验失败属于正常流程，非异常）
             Order order = query().eq("order_no", orderNo).one();
             if (order == null) {
                 return Result.fail("订单不存在");
@@ -643,12 +725,12 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                 return Result.fail("钱包余额不足,请氪金!!!");
             }
 
-            //更新订单
+            //更新订单状态为已支付，记录支付时间
             order.setStatus(OrderConstant.ORDER_STATUS_PAID);
             order.setPayTime(LocalDateTime.now());
             updateById(order);
 
-            // 保存钱包记录
+            // 保存钱包流水记录（支出记为负数）
             WalletRecord walletRecord = new WalletRecord();
             walletRecord.setUserId(userId);
             walletRecord.setWalletId(wallet.getId());
@@ -682,7 +764,14 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     }
 
     /**
-     * 保存选座到order_ticket
+     * 保存选座记录到 order_ticket（一人一票）
+     * <p>性能：IN 批量查询乘客避免 N+1，saveBatch 批量插入
+     * <p>防冲突：依赖表上 uk_seat 唯一索引兜底，冲突时抛 DuplicateKeyException
+     *
+     * @param orderSubmitDTO 下单参数（乘客ID列表/车次/日期/席别）
+     * @param orderNo        订单号
+     * @param selectedSeats  用户选中的座位号列表（未选座时为空）
+     * @param ticket         库存记录（取票价）
      */
     private void saveOrderTicket(OrderSubmitDTO orderSubmitDTO, String orderNo, List<String> selectedSeats, TrainStock ticket) {
         List<Long> passengerIds = orderSubmitDTO.getPassengerIds();
@@ -707,6 +796,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                 orderTicket.setPassengerName(p.getName());
                 orderTicket.setIdCard(p.getIdCard());
                 orderTicket.setSeatType(orderSubmitDTO.getSeatType());
+                // 座位号与乘客按索引一一对应，未选座时置空串
                 orderTicket.setSeatNo(selectedSeats != null && i < selectedSeats.size() ? selectedSeats.get(i) : "");
                 orderTicket.setTicketPrice(ticket.getPrice());
                 orderTicket.setCreatedAt(LocalDateTime.now());
@@ -720,7 +810,12 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     }
 
     /**
-     * 获取订单VO
+     * Order 实体 → 列表展示 VO
+     * <p>包含：路线文本拼接、状态码→文案映射、时间格式化；
+     * 待支付状态额外从 Redis 取抢票成功时间（供前端倒计时）
+     *
+     * @param order 订单实体
+     * @return OrderVO
      */
     public OrderVO getOrderVO(Order order) {
         OrderVO orderVO = new OrderVO();
@@ -827,6 +922,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 
     /**
      * 生成全局唯一订单号：RR + yyyyMMdd + 6位序列号
+     * <p>序列号基于 Redis INCR 按天自增，保证高并发下唯一且递增
      */
     private String generateOrderNo() {
         String dateStr = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyyMMdd"));
@@ -854,7 +950,14 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     }
 
     /**
-     * 处理订单成功,数据库更新订单状态和列车余票,并从排队队列中移除订单
+     * 处理订单成功（MQ 消费者回调）
+     * <p>流程：CAS 幂等置状态(WAITING→SUCCESS) → 清缓存 → DB已售量扣减(带上界保护)
+     * → 存抢票成功时间 → 出队 → 设支付超时key(过期触发自动取消)
+     * <p>幂等性：CAS 条件更新保证 MQ 重复投递时安全跳过
+     *
+     * @param orderId  订单ID
+     * @param orderNo  订单号
+     * @param queueKey 排队队列 Redis key
      */
     @Transactional(rollbackFor = Exception.class)
     public void processOrderSuccess(Long orderId, String orderNo, String queueKey) {
@@ -892,9 +995,9 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             log.error("订单{}数据库库存扣减失败，sold超过total上限", orderNo);
             throw new RuntimeException("订单" + orderNo + "数据库库存扣减失败");
         }
-        evictTrainSearchCache(order.getTrainDate());// 清除列车搜索缓存
+        evictTrainSearchCache(order.getTrainDate());// 清除列车搜索缓存（余票变化）
 
-        // 将抢票成功时间暂存到 Redis（TTL 15分钟）
+        // 将抢票成功时间暂存到 Redis（TTL 15分钟，与支付窗口对齐，供前端倒计时统一计算）
         stringRedisTemplate.opsForValue().set(
                 RedisKeyConstant.SUCCESS_TIME_PREFIX + orderNo,
                 LocalDateTime.now().toString(),
@@ -902,6 +1005,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         );
         log.info("订单{}抢票成功时间已存入Redis", orderNo);
 
+        // 从排队队列中移除该订单（出队）
         stringRedisTemplate.execute(
                 dequeueOrderScript,
                 Collections.singletonList(queueKey), // KEYS 参数：排队队列 key
@@ -919,7 +1023,13 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     }
 
     /**
-     * 处理订单失败,数据库更新订单状态,回补Redis库存,并从排队队列中移除订单
+     * 处理订单失败（MQ 消费者回调，库存不足等场景）
+     * <p>流程：CAS 幂等置状态(WAITING→FAILURE) → 清缓存 → 删车票释放座位
+     * → 回补 Redis 库存（归还submit时预扣量）→ 出队
+     *
+     * @param orderId  订单ID
+     * @param orderNo  订单号
+     * @param queueKey 排队队列 Redis key
      */
     @Transactional(rollbackFor = Exception.class)
     public void processOrderFailure(Long orderId, String orderNo, String queueKey) {
@@ -953,6 +1063,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         stringRedisTemplate.opsForValue().increment(stockKey, order.getSeatCount());
         log.info("订单{}失败，Redis库存已回补{}张", orderNo, order.getSeatCount());
 
+        // 从排队队列中移除该订单（出队）
         stringRedisTemplate.execute(
                 dequeueOrderScript,
                 Collections.singletonList(queueKey), // KEYS 参数：排队队列 key
