@@ -83,7 +83,41 @@ public class AuthServiceImpl extends ServiceImpl<AuthMapper, User> implements Au
         String refreshKey=RedisKeyConstant.REFRESH_TOKEN_KEY + auth.getId();
         stringRedisTemplate.opsForValue().set(refreshKey,refreshToken,
                 jwtUtil.getRefreshExpiration(), TimeUnit.MILLISECONDS);
+        //登录成功后缓存用户基本信息，减少后续用户信息查询的DB压力
+        cacheUserInfo(auth);
         return Result.ok(authVO);
+    }
+
+    /**
+     * 缓存用户基本信息（不含密码），TTL与refreshToken生命周期对齐
+     */
+    private void cacheUserInfo(User user){
+        try {
+            User cacheUser = new User();
+            BeanUtils.copyProperties(user, cacheUser);
+            cacheUser.setPassword(null);//不缓存密码
+            stringRedisTemplate.opsForValue().set(
+                    RedisKeyConstant.AUTH_INFO_CACHE_PREFIX + user.getId(),
+                    objectMapper.writeValueAsString(cacheUser),
+                    jwtUtil.getRefreshExpiration(), TimeUnit.MILLISECONDS);
+        } catch (Exception e) {
+            log.warn("用户信息缓存写入失败", e);
+        }
+    }
+
+    /**
+     * 获取用户信息缓存，未命中或解析失败返回null
+     */
+    private User getUserInfoCache(Long userId){
+        String cache = stringRedisTemplate.opsForValue().get(RedisKeyConstant.AUTH_INFO_CACHE_PREFIX + userId);
+        if (cache != null) {
+            try {
+                return objectMapper.readValue(cache, User.class);
+            } catch (Exception e) {
+                log.warn("用户信息缓存解析失败", e);
+            }
+        }
+        return null;
     }
 
     @Override
@@ -159,6 +193,7 @@ public class AuthServiceImpl extends ServiceImpl<AuthMapper, User> implements Au
         user.setUpdatedAt(LocalDateTime.now());
         updateById(user);
         stringRedisTemplate.delete(RedisKeyConstant.AUTH_CACHE_KEY + userId);
+        stringRedisTemplate.delete(RedisKeyConstant.AUTH_INFO_CACHE_PREFIX + userId);
         return Result.ok("更新成功");
     }
 
@@ -258,9 +293,14 @@ public class AuthServiceImpl extends ServiceImpl<AuthMapper, User> implements Au
         if(tokenCache == null||!tokenCache.equals(refreshToken)){
             return Result.fail("refreshToken已过期,请重新登录");
         }
-        User user=query().eq("id", userId).one();
+        //优先读用户信息缓存，未命中再查DB并回填
+        User user = getUserInfoCache(userId);
         if(user == null){
-            return Result.fail("用户不存在");
+            user = query().eq("id", userId).one();
+            if(user == null){
+                return Result.fail("用户不存在");
+            }
+            cacheUserInfo(user);
         }
         String newAccessToken= jwtUtil.generateAccessToken(user.getId(), user.getPhone(), user.getRole());
         String newRefreshToken= jwtUtil.generateRefreshToken(user.getId());
@@ -281,6 +321,7 @@ public class AuthServiceImpl extends ServiceImpl<AuthMapper, User> implements Au
         Long userId=UserContext.getUserId();
         if(userId != null){
             stringRedisTemplate.delete(RedisKeyConstant.REFRESH_TOKEN_KEY + userId);
+            stringRedisTemplate.delete(RedisKeyConstant.AUTH_INFO_CACHE_PREFIX + userId);
         }
         return Result.ok("退出成功");
     }
@@ -304,6 +345,7 @@ public class AuthServiceImpl extends ServiceImpl<AuthMapper, User> implements Au
         user.setPassword(BCrypt.hashpw(passwordDTO.getNewPwd()));
         updateById(user);
         stringRedisTemplate.delete(RedisKeyConstant.AUTH_CACHE_KEY + userId);
+        stringRedisTemplate.delete(RedisKeyConstant.AUTH_INFO_CACHE_PREFIX + userId);
         // 清除 refreshToken，强制所有终端重新登录，防止旧令牌被盗后继续使用
         stringRedisTemplate.delete(RedisKeyConstant.REFRESH_TOKEN_KEY + userId);
         return Result.ok("密码修改成功");

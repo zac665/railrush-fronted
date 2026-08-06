@@ -2,10 +2,10 @@ server:
   port: 8080
   tomcat:
     threads:
-      max: 5000
-      min-spare: 200
-    max-connections: 8000
-    accept-count: 2000
+      max: 1000
+      min-spare: 100
+    max-connections: 4000
+    accept-count: 500
     connection-timeout: 60000
 
 
@@ -16,9 +16,11 @@ spring:
     password: 1234
     driver-class-name: com.mysql.cj.jdbc.Driver
     hikari:
-      maximum-pool-size: 1000
-      minimum-idle: 30
-      connection-timeout: 60000
+      maximum-pool-size: 200        # 从1000降到200
+      minimum-idle: 50              # 从30提升到50
+      connection-timeout: 10000     # 从60s降到10s（快速失败而非长时间等待）
+      idle-timeout: 300000          # 5分钟空闲回收
+      max-lifetime: 1800000         # 30分钟连接生命周期
   data:
     redis:
       host: localhost
@@ -32,6 +34,9 @@ spring:
     virtual-host: /
     listener:
       simple:
+        concurrency: 10       # 新增：10个消费者线程
+        max-concurrency: 20   # 新增：最大20个
+        prefetch: 5           # 新增：每个消费者预取5条
         retry:
           enabled: true
           max-attempts: 3
@@ -48,7 +53,7 @@ redisson:
 mybatis-plus:
   configuration:
     map-underscore-to-camel-case: true
-    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+    log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl
   global-config:
     db-config:
       id-type: auto

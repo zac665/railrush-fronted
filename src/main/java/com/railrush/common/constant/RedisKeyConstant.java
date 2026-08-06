@@ -23,6 +23,8 @@ public class RedisKeyConstant {
     public static final String STATION_LIST_CACHE_KEY = "railrush:station:list:cache";
     //缓存用户
     public static final String AUTH_CACHE_KEY = "railrush:auth:cache";
+    //缓存用户基本信息key前缀（不含密码）: railrush:auth:info:cache:{userId}
+    public static final String AUTH_INFO_CACHE_PREFIX = "railrush:auth:info:cache:";
     //缓存车次列表
     public static final String TRAIN_LIST_CACHE_KEY = "railrush:train:list:cache";
     //订单取消分布式锁
